@@ -22,10 +22,12 @@
       (document.head || document.documentElement).appendChild(st);
     }
     HL.scroll = !!s.scroll;
-    var W = window.innerWidth, H = window.innerHeight;
+    // Use the page size the app measured; the browser's own idea of its width can be wrong
+    // on some phones, which pushes text off the right edge.
+    var W = Math.floor(s.vw || window.innerWidth), H = Math.floor(s.vh || window.innerHeight);
     HL.W = W; HL.H = H;
     var mh = s.mh, mt = s.mt, mb = s.mb;
-    var colW = W - 2 * mh;
+    var colW = W - 2 * mh - (HL.shrink || 0);
     var colH = H - mt - mb;
     var FONTS = {
       literata: "'HL Literata', Georgia, serif",
@@ -46,7 +48,12 @@
     var align = s.justify
       ? 'p,li,blockquote,dd{text-align:justify !important;-webkit-hyphens:auto;hyphens:auto;}'
       : '';
-    var common =
+    var sizing =
+      'html{font-size:' + s.fs + 'px !important;-webkit-text-size-adjust:none !important;text-size-adjust:none !important;}' +
+      'body{font-size:1rem !important;}' +
+      /* Never let paragraph text be smaller than the chosen size. */
+      'p,li,blockquote,dd,dt{font-size:max(1em, 0.95rem) !important;}';
+    var common = sizing +
       'body *{color:' + s.fg + ' !important;background-color:transparent !important;' +
         'max-width:100% !important;box-sizing:border-box !important;' + font + '}' +
       /* Books often give blocks a fixed width, or width:100% plus a margin, which pushes text
@@ -66,11 +73,11 @@
 
     if (HL.scroll) {
       st.textContent = faces +
-        'html{width:' + W + 'px !important;overflow-x:hidden !important;overflow-y:auto !important;' +
+        'html{width:' + W + 'px !important;max-width:' + W + 'px !important;overflow-x:hidden !important;overflow-y:auto !important;' +
           'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
-        'body{box-sizing:border-box !important;width:auto !important;height:auto !important;' +
+        'body{box-sizing:border-box !important;width:' + W + 'px !important;height:auto !important;' +
           'max-width:none !important;min-width:0 !important;' +
-          'margin:0 !important;padding:' + mt + 'px ' + mh + 'px ' + (mb + 40) + 'px ' + mh + 'px !important;' +
+          'margin:0 !important;padding:' + mt + 'px ' + (mh + (HL.shrink || 0)) + 'px ' + (mb + 40) + 'px ' + mh + 'px !important;' +
           '-webkit-column-width:auto !important;column-width:auto !important;columns:auto !important;' +
           'overflow:visible !important;background:transparent !important;transform:none !important;' +
           'color:' + s.fg + ' !important;line-height:' + s.lh + ' !important;' + font + '}' + common;
@@ -78,11 +85,11 @@
       st.textContent = faces +
         'html{height:' + H + 'px !important;width:' + W + 'px !important;overflow:hidden !important;' +
           'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
-        'body{box-sizing:content-box !important;height:' + colH + 'px !important;width:auto !important;' +
+        'body{box-sizing:content-box !important;height:' + colH + 'px !important;width:' + colW + 'px !important;' +
           'max-width:none !important;min-width:0 !important;' +
-          'margin:' + mt + 'px ' + mh + 'px ' + mb + 'px ' + mh + 'px !important;padding:0 !important;' +
+          'margin:' + mt + 'px ' + (W - colW - mh) + 'px ' + mb + 'px ' + mh + 'px !important;padding:0 !important;' +
           '-webkit-column-width:' + colW + 'px !important;column-width:' + colW + 'px !important;' +
-          '-webkit-column-gap:' + (2 * mh) + 'px !important;column-gap:' + (2 * mh) + 'px !important;' +
+          '-webkit-column-gap:' + (W - colW) + 'px !important;column-gap:' + (W - colW) + 'px !important;' +
           'column-fill:auto !important;overflow:visible !important;background:transparent !important;' +
           'color:' + s.fg + ' !important;line-height:' + s.lh + ' !important;' + font + '}' + common;
     }
@@ -188,11 +195,43 @@
 
   HL.toPage = function (p) { HL.go(p); Android.onPage(HL.page, HL.count); };
 
+  /* How many pixels the widest line sticks out past the right margin (0 = fits). */
+  HL.overflow = function () {
+    var W = HL.W, worst = 0, r = document.createRange();
+    var limit = W - HL.margin + 1;
+    var els = document.body.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,dd,dt,div,span');
+    for (var i = 0; i < els.length && i < 400; i++) {
+      r.selectNodeContents(els[i]);
+      var rects = r.getClientRects();
+      for (var j = 0; j < rects.length; j++) {
+        var q = rects[j];
+        if (q.width === 0) continue;
+        // Position within its own page/column.
+        var right = HL.scroll ? q.right : (q.right - Math.floor(q.left / W) * W);
+        if (right - limit > worst) worst = right - limit;
+      }
+    }
+    return Math.ceil(worst);
+  };
+
   /* pos: fraction 0..1 through the chapter, or -1 for the end. */
-  HL.layout = function (s, pos) {
+  HL.layout = function (s, pos, retry) {
+    if (!retry) HL.shrink = 0;
+    HL.margin = s.mh;
     HL.applyStyle(s);
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
+        if (!HL.scroll) document.body.style.transform = 'none';
+        // Safety net: if text still sticks out (odd book styles), narrow the text and lay out again.
+        var over = HL.overflow();
+        if (over > 1 && (retry || 0) < 3) {
+          HL.shrink = (HL.shrink || 0) + over;
+          HL.layout(s, pos, (retry || 0) + 1);
+          return;
+        }
+        if (Android.onLayoutInfo) {
+          Android.onLayoutInfo('page ' + HL.W + 'px, browser ' + window.innerWidth + 'px, narrowed ' + (HL.shrink || 0) + 'px');
+        }
         if (HL.scroll) {
           HL.page = 0; HL.count = 1;
           document.body.style.transform = 'none';

@@ -96,6 +96,9 @@ class EpubController(
         private set
     var atEnd by mutableStateOf(false)
         private set
+    /** Small technical line shown in the menu, to help diagnose layout problems on a phone. */
+    var layoutInfo by mutableStateOf("")
+        private set
     /** Set by the screen: called when the middle of the page is tapped in scroll mode. */
     var onMiddleTap: () -> Unit = {}
 
@@ -143,7 +146,14 @@ class EpubController(
 
     private fun styleJson(): String {
         val c = readerColors(prefs.theme)
-        return JSONObject()
+        val o = JSONObject()
+        // Exact visible size of the page in CSS pixels (see reader.js for why).
+        webView?.let { wv ->
+            val d = context.resources.displayMetrics.density
+            if (wv.width > 0 && wv.height > 0) o.put("vw", wv.width / d).put("vh", wv.height / d)
+        }
+        // Text size is applied in CSS (16px x the chosen %), not with WebView text zoom.
+        return o.put("fs", 16.0 * prefs.textZoom / 100.0)
             .put("bg", c.bgCss).put("fg", c.fgCss).put("link", c.linkCss)
             .put("font", prefs.readerFont)
             .put("justify", prefs.justify)
@@ -191,7 +201,6 @@ class EpubController(
     /** Re-applies text size, font, colours, page mode etc. after a setting changes. */
     fun relayout() {
         if (!ready) return
-        webView?.settings?.textZoom = prefs.textZoom
         webView?.evaluateJavascript("window.HL && HL.layout(${styleJson()}, $fraction);", null)
     }
 
@@ -273,6 +282,9 @@ class EpubController(
         fun onTap(x: Float, y: Float) = main.post { onMiddleTap() }
 
         @JavascriptInterface
+        fun onLayoutInfo(info: String) = main.post { layoutInfo = info }
+
+        @JavascriptInterface
         fun onEdge(dir: Int) = main.post {
             if (dir > 0) {
                 if (spine < spineCount - 1) load(spine + 1, 0f) else reachedEnd()
@@ -299,7 +311,9 @@ class EpubController(
         wv.settings.javaScriptEnabled = true
         wv.settings.allowFileAccess = false
         wv.settings.allowContentAccess = false
-        wv.settings.textZoom = prefs.textZoom
+        wv.settings.textZoom = 100 // size is handled in reader.js
+        @Suppress("DEPRECATION")
+        wv.settings.layoutAlgorithm = android.webkit.WebSettings.LayoutAlgorithm.NORMAL
         wv.settings.setSupportZoom(false)
         wv.settings.builtInZoomControls = false
         wv.settings.displayZoomControls = false
@@ -457,6 +471,9 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
                     }
                     if (!ctl.book.saved) {
                         BigButton("Keep this book on the phone", Modifier.fillMaxWidth()) { ctl.keepOnPhone() }
+                    }
+                    if (ctl.layoutInfo.isNotBlank()) {
+                        Text("Layout: ${ctl.layoutInfo}", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
                     }
                 }
             }
