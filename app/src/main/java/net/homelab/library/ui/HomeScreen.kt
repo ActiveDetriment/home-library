@@ -78,6 +78,7 @@ import net.homelab.library.data.DownloadedBook
 import net.homelab.library.data.KCollection
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.Library
+import net.homelab.library.data.Person
 import net.homelab.library.data.LocalLibrary
 import net.homelab.library.data.Prefs
 import net.homelab.library.data.SeriesItem
@@ -103,7 +104,45 @@ class FindState(private val api: KavitaApi) {
 
     private fun libIds(): List<Int> = selectedLib?.let { listOf(it) } ?: libraries.map { it.id }
 
-    val paged = PagedSeries { p, s -> api.series(p, s, SeriesQuery(text = query, libraryIds = libIds(), sort = sort)) }
+    /** Authors whose name matches the search text (shown as buttons above the results). */
+    var matchingAuthors by mutableStateOf<List<Person>>(emptyList())
+        private set
+    var allAuthors by mutableStateOf<List<Person>>(emptyList())
+        private set
+    /** How many books Kavita says match (no search), or -1. */
+    var total by mutableIntStateOf(-1)
+        private set
+
+    val paged = PagedSeries { p, s ->
+        val q = query.trim()
+        if (q.isBlank()) {
+            matchingAuthors = emptyList()
+            val (list, n) = api.seriesWithTotal(p, s, SeriesQuery(libraryIds = libIds(), sort = sort))
+            if (p == 1) total = n
+            list
+        } else if (p > 1) {
+            emptyList() // searches return everything on the first page
+        } else {
+            // Title matches, plus every book by an author whose name matches.
+            val (hits, people) = runCatching { api.search(q) }.getOrDefault(emptyList<SeriesItem>() to emptyList<Person>())
+            val authors = people.take(8)
+            matchingAuthors = authors
+            val ids = libIds()
+            val byTitle = api.series(1, 500, SeriesQuery(text = q, libraryIds = ids, sort = sort))
+            val byAuthor = if (authors.isEmpty()) emptyList()
+            else api.series(1, 500, SeriesQuery(writerIds = authors.map { it.id }, libraryIds = ids, sort = sort))
+            val extra = hits.filter { ids.isEmpty() || it.libraryId in ids }
+            (byTitle + byAuthor + extra).distinctBy { it.id }
+        }
+    }
+
+    fun loadAuthors(onDone: () -> Unit) {
+        if (allAuthors.isNotEmpty()) { onDone(); return }
+        scope.launch {
+            allAuthors = runCatching { api.authors() }.getOrDefault(emptyList())
+            onDone()
+        }
+    }
 
     fun ensureLoaded() {
         if (paged.items.isEmpty() && paged.error == null && !paged.loading) {
@@ -453,7 +492,7 @@ private fun FindBooks(
             value = find.query,
             onValueChange = { find.search(it) },
             singleLine = true,
-            placeholder = { Text("Search by title") },
+            placeholder = { Text("Search by title or author") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = {
                 if (find.query.isNotEmpty()) {
@@ -471,6 +510,9 @@ private fun FindBooks(
             FindChip("A–Z", find.sort == SeriesQuery.Sort.Title) { find.pickSort(SeriesQuery.Sort.Title) }
             FindChip("Newest", find.sort == SeriesQuery.Sort.Newest) { find.pickSort(SeriesQuery.Sort.Newest) }
             FindChip("My top rated", find.sort == SeriesQuery.Sort.MyRating) { find.pickSort(SeriesQuery.Sort.MyRating) }
+            OutlinedButton(onClick = { find.loadAuthors { picker = "authors" } }, modifier = Modifier.height(44.dp)) {
+                Text("Authors", fontSize = 17.sp)
+            }
             if (find.genres.isNotEmpty()) {
                 OutlinedButton(onClick = { picker = "genres" }, modifier = Modifier.height(44.dp)) { Text("Genres", fontSize = 17.sp) }
             }
@@ -487,15 +529,49 @@ private fun FindBooks(
                 find.libraries.forEach { l -> FindChip(l.name, find.selectedLib == l.id) { find.pickLibrary(l.id) } }
             }
         }
+        if (find.query.isBlank() && find.total >= 0) {
+            Text(
+                if (find.total == 1) "1 book" else "${find.total} books",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
+        }
+        if (find.query.isNotBlank() && find.matchingAuthors.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Authors:", style = MaterialTheme.typography.titleSmall)
+                find.matchingAuthors.forEach { a ->
+                    OutlinedButton(onClick = { onOpenList("Books by ${a.name}", SeriesQuery(writerId = a.id)) }, modifier = Modifier.height(44.dp)) {
+                        Text(a.name, fontSize = 17.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
         SeriesGrid(
             find.paged, api, lib,
-            emptyText = if (find.query.isBlank()) "No books found in the library." else "No books match \"${find.query}\".",
+            emptyText = if (find.query.isBlank()) "No books found in the library." else "No books or authors match \"${find.query}\".",
             showProgress = true,
             onOpen = onOpenSeries,
         )
     }
 
     when (picker) {
+        "authors" -> if (find.allAuthors.isEmpty()) {
+            AlertDialog(
+                onDismissRequest = { picker = null },
+                title = { Text("Authors") },
+                text = { Text("Couldn't load the list of authors. Check the connection and try again.") },
+                confirmButton = { TextButton(onClick = { picker = null }) { Text("OK") } },
+            )
+        } else {
+            PickerDialog("Authors", find.allAuthors.map { it.id to it.name }, onDismiss = { picker = null }) { id, name ->
+                picker = null
+                onOpenList("Books by $name", SeriesQuery(writerId = id))
+            }
+        }
         "genres" -> PickerDialog("Genres", find.genres.map { it.id to it.title }, onDismiss = { picker = null }) { id, title ->
             picker = null
             onOpenList(title, SeriesQuery(genreId = id))

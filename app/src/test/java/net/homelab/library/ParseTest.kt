@@ -154,3 +154,23 @@ class SeriesOrderTest {
         assertEquals(28, b[1].percentRead)
     }
 }
+
+class SearchParseTest {
+    @Test
+    fun searchKeepsEbooksAndWriters() {
+        val (series, people) = Parse.search("""{"series":[
+            {"seriesId":5,"name":"It","localizedName":"","libraryId":2,"format":3},
+            {"seriesId":6,"name":"Some Comic","libraryId":3,"format":1}],
+          "persons":[{"id":9,"name":"Stephen King","roles":[3]},{"id":10,"name":"Scribner","roles":[10]},{"id":11,"name":"Owen King","roles":[]}]}""")
+        assertEquals(listOf(5), series.map { it.id })
+        assertEquals(listOf("Stephen King", "Owen King"), people.map { it.name })
+    }
+
+    @Test
+    fun severalWritersInOneFilter() {
+        val f = net.homelab.library.data.SeriesQuery(writerIds = listOf(9, 11)).toFilterJson()
+        val st = f.getJSONArray("statements")
+        assertEquals("9,11", st.getJSONObject(1).getString("value"))
+        assertEquals(17, st.getJSONObject(1).getInt("field"))
+    }
+}

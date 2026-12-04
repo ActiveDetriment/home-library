@@ -270,6 +270,36 @@ object Parse {
         }.filter { it.title.isNotBlank() }.sortedBy { it.title.lowercase() }
     }
 
+    /** Writers from a list of PersonDto (people-by-role, or the persons part of a search). */
+    fun writers(arr: JSONArray?): List<Person> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { i -> arr.optJSONObject(i) }
+            .filterNotNull()
+            .filter { o ->
+                val roles = o.optJSONArray("roles")
+                roles == null || roles.length() == 0 || (0 until roles.length()).any { roles.optInt(it) == 3 }
+            }
+            .map { Person(it.optInt("id"), it.str("name")) }
+            .filter { it.name.isNotBlank() }
+            .distinctBy { it.id }
+    }
+
+    /** /api/Search/search: matching ebook series and matching authors. */
+    fun search(json: String): Pair<List<SeriesItem>, List<Person>> {
+        val o = JSONObject(json)
+        val sa = o.optJSONArray("series")
+        val series = if (sa == null) emptyList() else List(sa.length()) { i ->
+            val s = sa.getJSONObject(i)
+            SeriesItem(
+                id = s.optInt("seriesId"),
+                name = s.str("localizedName").ifBlank { s.str("name") },
+                libraryId = s.optInt("libraryId"),
+                format = s.optInt("format"),
+            )
+        }.filter { it.format == KFormat.EPUB || it.format == KFormat.PDF }
+        return series to writers(o.optJSONArray("persons"))
+    }
+
     /** /api/Rating/overall-series: averageScore is 0..100 (stars x 20); 0 means no other ratings. */
     fun averageScore(json: String): Int = JSONObject(json).optInt("averageScore")
 

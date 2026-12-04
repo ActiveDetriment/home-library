@@ -9,6 +9,7 @@ data class SeriesQuery(
     val libraryIds: List<Int> = emptyList(),
     val genreId: Int? = null,
     val writerId: Int? = null,
+    val writerIds: List<Int> = emptyList(),
     val collectionId: Int? = null,
     val onlyStarted: Boolean = false,
     val sort: Sort = Sort.Title,
@@ -27,7 +28,8 @@ data class SeriesQuery(
         if (text.isNotBlank()) st.put(stmt(FIELD_NAME, MATCHES, text.trim()))
         if (libraryIds.isNotEmpty()) st.put(stmt(FIELD_LIBRARIES, EQUAL, libraryIds.joinToString(",")))
         genreId?.let { st.put(stmt(FIELD_GENRES, CONTAINS, it.toString())) }
-        writerId?.let { st.put(stmt(FIELD_WRITERS, CONTAINS, it.toString())) }
+        val writers = (listOfNotNull(writerId) + writerIds).distinct()
+        if (writers.isNotEmpty()) st.put(stmt(FIELD_WRITERS, CONTAINS, writers.joinToString(",")))
         collectionId?.let { st.put(stmt(FIELD_COLLECTIONS, CONTAINS, it.toString())) }
         if (onlyStarted) st.put(stmt(FIELD_READ_PROGRESS, GREATER_THAN, "0"))
         return JSONObject()

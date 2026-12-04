@@ -135,8 +135,16 @@ class KavitaApi(private val prefs: Prefs) {
     }
 
     /** Ebook series (EPUB/PDF only) matching [q]. [page] starts at 1. */
-    suspend fun series(page: Int, pageSize: Int, q: SeriesQuery): List<SeriesItem> = withContext(Dispatchers.IO) {
-        Parse.series(postText("/api/Series/all-v2?PageNumber=$page&PageSize=$pageSize", q.toFilterJson().toString()))
+    suspend fun series(page: Int, pageSize: Int, q: SeriesQuery): List<SeriesItem> = seriesWithTotal(page, pageSize, q).first
+
+    /** Like [series], plus Kavita's total number of matching books (from its Pagination header; -1 if unknown). */
+    suspend fun seriesWithTotal(page: Int, pageSize: Int, q: SeriesQuery): Pair<List<SeriesItem>, Int> = withContext(Dispatchers.IO) {
+        val body = q.toFilterJson().toString().toRequestBody(JSON)
+        execute { Request.Builder().url("$base/api/Series/all-v2?PageNumber=$page&PageSize=$pageSize").post(body) }.use {
+            if (!it.isSuccessful) throw ApiException("The library said: ${it.code}", it.code)
+            val total = runCatching { JSONObject(it.header("Pagination") ?: "").optInt("totalItems", -1) }.getOrDefault(-1)
+            Parse.series(it.body?.string() ?: "[]") to total
+        }
     }
 
     /** Kavita's "Want to Read" list, shown in the app as Favorites. */
@@ -172,6 +180,17 @@ class KavitaApi(private val prefs: Prefs) {
     suspend fun related(seriesId: Int): List<SeriesItem> = withContext(Dispatchers.IO) {
         Parse.related(getText("/api/Series/all-related?seriesId=$seriesId"))
             .filter { it.format == KFormat.EPUB || it.format == KFormat.PDF }
+    }
+
+    /** Kavita's own search: titles plus people (so "king" finds Stephen King). */
+    suspend fun search(text: String): Pair<List<SeriesItem>, List<Person>> = withContext(Dispatchers.IO) {
+        val q = java.net.URLEncoder.encode(text.trim(), "UTF-8")
+        Parse.search(getText("/api/Search/search?queryString=$q&includeChapterAndFiles=false"))
+    }
+
+    /** Every author (writer) in the libraries this account can see, A-Z. */
+    suspend fun authors(): List<Person> = withContext(Dispatchers.IO) {
+        Parse.writers(JSONArray(getText("/api/Metadata/people-by-role?role=3"))).sortedBy { it.name.lowercase() }
     }
 
     suspend fun collections(): List<KCollection> = withContext(Dispatchers.IO) {
