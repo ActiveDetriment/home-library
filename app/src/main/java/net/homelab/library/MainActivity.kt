@@ -141,7 +141,7 @@ fun App() {
             val book = lib.find(screen.chapterId)
             if (book == null) {
                 LaunchedEffect(screen) { pop() }
-            } else if (book.format == "pdf") {
+            } else if (book.format == "pdf" || book.format == "cbz" || book.format == "cbr") {
                 PdfReaderScreen(book, api, prefs, lib, onClose = { pop() })
             } else {
                 EpubReaderScreen(book, api, prefs, lib, onClose = { pop() })

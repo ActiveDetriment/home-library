@@ -8,7 +8,11 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import kotlinx.coroutines.withContext
+import net.homelab.library.reader.ComicDoc
 import net.homelab.library.reader.Epub
+import net.homelab.library.reader.Fb2Book
+import net.homelab.library.reader.HtmlBook
+import net.homelab.library.reader.TextBook
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -122,6 +126,12 @@ class LocalLibrary private constructor(context: Context) {
 
         /** Kavita's clock vs the phone's: ignore differences smaller than this. */
         private const val CLOCK_SLACK_MS = 2 * 60 * 1000L
+
+        /** Formats only the server can convert (Calibre). */
+        private val KINDLE_AND_OLD = listOf(
+            ".mobi", ".azw", ".azw3", ".azw4", ".kf8", ".prc", ".pdb", ".lit", ".lrf",
+            ".rtf", ".doc", ".docx", ".odt", ".chm", ".djvu", ".djv",
+        )
     }
 
     private val appContext = context.applicationContext
@@ -335,37 +345,71 @@ class LocalLibrary private constructor(context: Context) {
         }
     }.getOrNull() ?: uri.lastPathSegment
 
-    private fun importOne(uri: Uri): Boolean {
+    private suspend fun importOne(uri: Uri): Boolean {
         val name = displayName(uri) ?: "book"
+        val lower = name.lowercase()
         val mime = appContext.contentResolver.getType(uri) ?: ""
-        val ext = when {
-            name.endsWith(".epub", true) || mime == "application/epub+zip" -> "epub"
-            name.endsWith(".pdf", true) || mime == "application/pdf" -> "pdf"
-            else -> throw IllegalArgumentException("not an EPUB or PDF")
+        val kind = when {
+            lower.endsWith(".epub") || mime == "application/epub+zip" -> "epub"
+            lower.endsWith(".pdf") || mime == "application/pdf" -> "pdf"
+            lower.endsWith(".fb2") || lower.endsWith(".fb2.zip") || lower.endsWith(".fbz") || mime.contains("fictionbook") -> "fb2"
+            lower.endsWith(".cbz") || lower.endsWith(".zip") || mime.contains("comicbook+zip") || mime == "application/x-cbz" -> "cbz"
+            lower.endsWith(".cbr") || lower.endsWith(".rar") || mime.contains("comicbook-rar") || mime == "application/x-cbr" -> "cbr"
+            lower.endsWith(".txt") || mime == "text/plain" -> "txt"
+            lower.endsWith(".html") || lower.endsWith(".htm") || lower.endsWith(".xhtml") -> "html"
+            KINDLE_AND_OLD.any { lower.endsWith(it) } -> throw IllegalArgumentException(
+                "this format (${lower.substringAfterLast('.')}) can't be opened on the phone. " +
+                    "Put it in the library's ebook folder instead and the server converts it automatically",
+            )
+            else -> throw IllegalArgumentException("not a book format the app knows")
         }
         // Stable negative id per file so importing the same file twice doesn't duplicate it.
         val id = -((name.hashCode().toLong() and 0x3fffffffL).toInt() + 1)
         if (find(id) != null) return false
-        val fileName = "local_${-id}.$ext"
-        val dest = File(booksDir, fileName)
-        appContext.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+
+        val raw = File(appContext.cacheDir, "import_$id").apply { delete() }
+        appContext.contentResolver.openInputStream(uri)?.use { input -> raw.outputStream().use { input.copyTo(it) } }
             ?: throw IllegalStateException("couldn't be opened")
 
-        var title = name.substringBeforeLast('.').replace('_', ' ')
+        val format = when (kind) { "pdf" -> "pdf"; "cbz" -> "cbz"; "cbr" -> "cbr"; else -> "epub" }
+        val fileName = "local_${-id}.$format"
+        val dest = File(booksDir, fileName)
+        var title = name.substringBeforeLast('.').removeSuffix(".fb2").replace('_', ' ')
         var author = ""
+        try {
+            when (kind) {
+                "txt" -> TextBook.convert(raw.readBytes(), title, dest)
+                "html" -> HtmlBook.convert(raw.readBytes(), title, dest)
+                "fb2" -> Fb2Book.convert(raw.readBytes(), title, dest).let { title = it.title; author = it.author }
+                else -> raw.copyTo(dest, overwrite = true)
+            }
+        } finally {
+            raw.delete()
+        }
+
         val coverFile = cover(id)
-        if (ext == "epub") {
-            val dir = File(extractDir, id.toString())
-            val epub = Epub.open(dest, dir)
-            if (epub.title.isNotBlank()) title = epub.title
-            author = epub.author
-            epub.cover?.let { File(dir, it) }?.takeIf { it.exists() }?.copyTo(coverFile, overwrite = true)
-        } else {
-            runCatching { renderPdfCover(dest, coverFile) }
+        when (format) {
+            "epub" -> {
+                val dir = File(extractDir, id.toString())
+                val epub = Epub.open(dest, dir)
+                if (epub.title.isNotBlank()) title = epub.title
+                if (epub.author.isNotBlank()) author = epub.author
+                epub.cover?.let { File(dir, it) }?.takeIf { it.exists() }?.copyTo(coverFile, overwrite = true)
+            }
+            "pdf" -> runCatching { renderPdfCover(dest, coverFile) }
+            else -> runCatching {
+                val doc = ComicDoc(dest, rar = format == "cbr")
+                try {
+                    val bmp = doc.render(0, 400)
+                    coverFile.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                } finally {
+                    doc.close()
+                }
+            }.onFailure { if (it.message?.contains("RAR5") == true || it.message?.contains("No pictures") == true) { dest.delete(); throw it } }
         }
         val book = DownloadedBook(
             chapterId = id, volumeId = 0, seriesId = id, libraryId = 0,
-            title = title, author = author, format = ext, fileName = fileName,
+            title = title, author = author, format = format, fileName = fileName,
             addedAt = System.currentTimeMillis(), saved = true, seriesName = title, local = true,
         )
         mutate { list -> list + book }

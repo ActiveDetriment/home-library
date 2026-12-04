@@ -64,14 +64,14 @@ import net.homelab.library.data.Prefs
 import java.io.File
 
 /** Thin wrapper over Android's built-in PdfRenderer (not thread-safe, hence the lock). */
-class PdfDoc(file: File) {
+class PdfDoc(file: File) : PageSource {
     private val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     private val renderer = PdfRenderer(pfd)
     private val lock = Mutex()
     private val cache = LruCache<String, Bitmap>(8)
-    val pageCount: Int = renderer.pageCount
+    override val pageCount: Int = renderer.pageCount
 
-    suspend fun render(index: Int, width: Int): Bitmap {
+    override suspend fun render(index: Int, width: Int): Bitmap {
         val key = "$index@$width"
         cache.get(key)?.let { return it }
         return lock.withLock {
@@ -91,7 +91,7 @@ class PdfDoc(file: File) {
         }.also { cache.put(key, it) }
     }
 
-    fun close() {
+    override fun close() {
         runCatching { renderer.close() }
         runCatching { pfd.close() }
     }
@@ -99,7 +99,7 @@ class PdfDoc(file: File) {
 
 @Composable
 fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: LocalLibrary, onClose: () -> Unit) {
-    var doc by remember { mutableStateOf<PdfDoc?>(null) }
+    var doc by remember { mutableStateOf<PageSource?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableIntStateOf(book.spine.coerceAtLeast(0)) }
     var menu by remember { mutableStateOf(false) }
@@ -122,9 +122,16 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Loc
                 page = rec.book.spine
                 notice = "Picked up where you left off on another device."
             }
-            doc = withContext(Dispatchers.IO) { PdfDoc(lib.file(current)) }
+            doc = withContext(Dispatchers.IO) {
+                val f = lib.file(current)
+                when (current.format) {
+                    "cbz" -> ComicDoc(f, rar = false)
+                    "cbr" -> ComicDoc(f, rar = true)
+                    else -> PdfDoc(f)
+                }
+            }
         } catch (e: Exception) {
-            error = "Couldn't open this PDF.\n${e.message ?: ""}"
+            error = "Couldn't open this book.\n${e.message ?: ""}"
         }
     }
     DisposableEffect(book.chapterId) {
@@ -385,7 +392,7 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Loc
 
 /** One page in scroll mode; rendered when it scrolls into view. */
 @Composable
-private fun PdfPage(doc: PdfDoc, index: Int, widthPx: Int) {
+private fun PdfPage(doc: PageSource, index: Int, widthPx: Int) {
     val bmp by produceState<Bitmap?>(null, doc, index, widthPx) { value = doc.render(index, widthPx) }
     val b = bmp
     if (b != null) {

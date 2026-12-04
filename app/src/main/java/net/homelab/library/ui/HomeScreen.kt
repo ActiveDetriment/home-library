@@ -304,7 +304,16 @@ private fun MyBooks(
             }
         }
     }
-    val pick = { picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream")) }
+    val pick = {
+        picker.launch(
+            arrayOf(
+                "application/epub+zip", "application/pdf", "text/plain", "text/html",
+                "application/x-fictionbook+xml", "application/zip", "application/x-cbz", "application/vnd.comicbook+zip",
+                "application/x-cbr", "application/vnd.comicbook-rar", "application/x-rar-compressed",
+                "application/x-mobipocket-ebook", "application/octet-stream",
+            ),
+        )
+    }
 
     val source = allSaved.filter { it.local == phoneFiles }
     val books = remember(source, filter, prefs.myBooksSort) {
@@ -366,7 +375,8 @@ private fun MyBooks(
                     Text("No phone files yet.", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "EPUB and PDF books already on this phone (for example in Downloads) can be added with the button above. " +
+                        "Books already on this phone (for example in Downloads) can be added with the button above: " +
+                            "EPUB, PDF, TXT, FB2, HTML and comics (CBZ/CBR). " +
                             "You can also choose \"Open with Home Library\" from a file manager.",
                         style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
                     )
