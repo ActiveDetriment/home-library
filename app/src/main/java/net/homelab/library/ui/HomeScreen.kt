@@ -1,5 +1,8 @@
 package net.homelab.library.ui
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -15,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -60,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +79,7 @@ import net.homelab.library.data.KCollection
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.Library
 import net.homelab.library.data.LocalLibrary
+import net.homelab.library.data.Prefs
 import net.homelab.library.data.SeriesItem
 import net.homelab.library.data.SeriesQuery
 import net.homelab.library.data.Tag
@@ -139,6 +145,7 @@ class HomeState(api: KavitaApi) {
 fun HomeScreen(
     api: KavitaApi,
     lib: LocalLibrary,
+    prefs: Prefs,
     state: HomeState,
     onOpenBook: (DownloadedBook) -> Unit,
     onOpenSeries: (SeriesItem) -> Unit,
@@ -183,7 +190,7 @@ fun HomeScreen(
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
                 0 -> MyBooks(
-                    saved, lib, onOpenBook,
+                    saved, lib, prefs, onOpenBook,
                     onDetails = { b -> onOpenSeries(SeriesItem(b.seriesId, b.seriesName.ifBlank { b.title }, b.libraryId, 0)) },
                     onFind = { state.tab = 1 },
                 )
@@ -236,32 +243,160 @@ private fun LocalHistory(all: List<DownloadedBook>, onOpenBook: (DownloadedBook)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MyBooks(
-    books: List<DownloadedBook>,
+    allSaved: List<DownloadedBook>,
     lib: LocalLibrary,
+    prefs: Prefs,
     onOpen: (DownloadedBook) -> Unit,
     onDetails: (DownloadedBook) -> Unit,
     onFind: () -> Unit,
 ) {
+    val context = LocalContext.current
     var chosen by remember { mutableStateOf<DownloadedBook?>(null) }
     var confirmRemove by remember { mutableStateOf<DownloadedBook?>(null) }
-    if (books.isEmpty()) {
-        Column(
-            Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text("No books on this phone yet.", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "Find a book and tap \"Download to phone\". It will then be here, ready to read even without internet.",
-                style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onFind, modifier = Modifier.height(60.dp)) { Text("Find Books", fontSize = 22.sp) }
+    var phoneFiles by remember { mutableStateOf(false) }
+    var filter by remember { mutableStateOf("all") }
+    var importing by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            importing = true
+            lib.importFiles(uris) { msg ->
+                importing = false
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
         }
-        return
     }
-    val sorted = remember(books) { books.sortedByDescending { maxOf(it.lastOpened, it.addedAt) } }
+    val pick = { picker.launch(arrayOf("application/epub+zip", "application/pdf", "application/octet-stream")) }
+
+    val source = allSaved.filter { it.local == phoneFiles }
+    val books = remember(source, filter, prefs.myBooksSort) {
+        source
+            .filter {
+                when (filter) {
+                    "reading" -> !it.finished && it.lastOpened > 0
+                    "unread" -> it.lastOpened == 0L
+                    "finished" -> it.finished
+                    else -> true
+                }
+            }
+            .let { list ->
+                when (prefs.myBooksSort) {
+                    "title" -> list.sortedBy { it.title.lowercase() }
+                    "author" -> list.sortedWith(compareBy({ it.author.lowercase().ifBlank { "~" } }, { it.title.lowercase() }))
+                    else -> list.sortedByDescending { maxOf(it.lastOpened, it.addedAt) }
+                }
+            }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FindChip("From the library", !phoneFiles) { phoneFiles = false }
+            FindChip("Phone files", phoneFiles) { phoneFiles = true }
+        }
+        if (source.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FindChip("Recent", prefs.myBooksSort == "recent") { prefs.myBooksSort = "recent" }
+                FindChip("Title", prefs.myBooksSort == "title") { prefs.myBooksSort = "title" }
+                FindChip("Author", prefs.myBooksSort == "author") { prefs.myBooksSort = "author" }
+                Spacer(Modifier.width(8.dp))
+                FindChip("All", filter == "all") { filter = "all" }
+                FindChip("Reading", filter == "reading") { filter = "reading" }
+                FindChip("Not started", filter == "unread") { filter = "unread" }
+                FindChip("Finished", filter == "finished") { filter = "finished" }
+            }
+        }
+        if (phoneFiles) {
+            Button(
+                onClick = pick, enabled = !importing,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).height(56.dp),
+            ) { Text(if (importing) "Adding…" else "Add books from this phone") }
+        }
+
+        if (source.isEmpty()) {
+            Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (phoneFiles) {
+                    Text("No phone files yet.", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "EPUB and PDF books already on this phone (for example in Downloads) can be added with the button above. " +
+                            "You can also choose \"Open with Home Library\" from a file manager.",
+                        style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+                    )
+                } else {
+                    Text("No books on this phone yet.", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "Find a book and tap \"Download to phone\". It will then be here, ready to read even without internet.",
+                        style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(24.dp))
+                    Button(onClick = onFind, modifier = Modifier.height(60.dp)) { Text("Find Books", fontSize = 22.sp) }
+                }
+            }
+        } else if (books.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                Text("No books match that filter.", style = MaterialTheme.typography.bodyLarge)
+            }
+        } else {
+            BookGrid(books, lib, onOpen, onLongPress = { chosen = it })
+        }
+    }
+
+    chosen?.let { book ->
+        AlertDialog(
+            onDismissRequest = { chosen = null },
+            title = { Text(book.title, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { chosen = null; onOpen(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Read") }
+                    if (!book.local) {
+                        OutlinedButton(onClick = { chosen = null; onDetails(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                            Text("Book details")
+                        }
+                    }
+                    OutlinedButton(onClick = { chosen = null; confirmRemove = book }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                        Text("Remove from phone")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { chosen = null }) { Text("Cancel") } },
+        )
+    }
+
+    confirmRemove?.let { book ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
+            title = { Text("Remove from phone?") },
+            text = {
+                Text(
+                    if (book.local) "\"${book.title}\" will be removed from Home Library. The original file on your phone isn't touched."
+                    else "\"${book.title}\" will be deleted from this phone. It stays in the library, so you can download it again any time.",
+                )
+            },
+            confirmButton = { Button(onClick = { lib.remove(book); confirmRemove = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Keep it") } },
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BookGrid(
+    books: List<DownloadedBook>,
+    lib: LocalLibrary,
+    onOpen: (DownloadedBook) -> Unit,
+    onLongPress: (DownloadedBook) -> Unit,
+) {
     val gridState = rememberLazyGridState()
     LazyVerticalGrid(
         columns = GridCells.Adaptive(150.dp),
@@ -274,8 +409,8 @@ private fun MyBooks(
         item(span = { GridItemSpan(maxLineSpan) }) {
             Text("Tap a book to read. Press and hold for more options.", style = MaterialTheme.typography.bodySmall)
         }
-        items(sorted, key = { it.chapterId }) { book ->
-            Column(Modifier.combinedClickable(onClick = { onOpen(book) }, onLongClick = { chosen = book })) {
+        items(books, key = { it.chapterId }) { book ->
+            Column(Modifier.combinedClickable(onClick = { onOpen(book) }, onLongClick = { onLongPress(book) })) {
                 Cover("local-${book.seriesId}", book.title, Modifier.fillMaxWidth()) {
                     CoverCache.decode(lib.cover(book.seriesId))
                 }
@@ -299,36 +434,6 @@ private fun MyBooks(
                 }
             }
         }
-    }
-
-    chosen?.let { book ->
-        AlertDialog(
-            onDismissRequest = { chosen = null },
-            title = { Text(book.title, maxLines = 3, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { chosen = null; onOpen(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Read") }
-                    OutlinedButton(onClick = { chosen = null; onDetails(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Text("Book details")
-                    }
-                    OutlinedButton(onClick = { chosen = null; confirmRemove = book }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
-                        Text("Remove from phone")
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { chosen = null }) { Text("Cancel") } },
-        )
-    }
-
-    confirmRemove?.let { book ->
-        AlertDialog(
-            onDismissRequest = { confirmRemove = null },
-            title = { Text("Remove from phone?") },
-            text = { Text("\"${book.title}\" will be deleted from this phone. It stays in the library, so you can download it again any time.") },
-            confirmButton = { Button(onClick = { lib.remove(book); confirmRemove = null }) { Text("Remove") } },
-            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Keep it") } },
-        )
     }
 }
 

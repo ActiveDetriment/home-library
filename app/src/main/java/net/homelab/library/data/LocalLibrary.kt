@@ -1,6 +1,14 @@
 package net.homelab.library.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import kotlinx.coroutines.withContext
+import net.homelab.library.reader.Epub
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -12,6 +20,15 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+
+/** A saved place in a book. For PDFs [spine] is the page and [fraction] is 0. */
+data class Bookmark(val spine: Int, val fraction: Float, val label: String, val at: Long) {
+    fun toJson(): JSONObject = JSONObject().put("spine", spine).put("fraction", fraction.toDouble()).put("label", label).put("at", at)
+
+    companion object {
+        fun fromJson(o: JSONObject) = Bookmark(o.optInt("spine"), o.optDouble("fraction", 0.0).toFloat(), o.optString("label"), o.optLong("at"))
+    }
+}
 
 /**
  * A book file on the phone. [saved] = kept in My Books (downloaded); otherwise it's a
@@ -37,6 +54,9 @@ data class DownloadedBook(
     val pendingSync: Boolean = false,
     val seriesName: String = "",
     val totalPages: Int = 0, // EPUB chapters or PDF pages, filled in by the reader
+    val bookmarks: List<Bookmark> = emptyList(),
+    /** Imported from the phone's own storage (not from Kavita): never synced. */
+    val local: Boolean = false,
 ) {
     /** The "page" Kavita should store: chapter/page index, or the total once finished. */
     val kavitaPage: Int get() = if (finished && totalPages > 0) totalPages else spine
@@ -48,6 +68,8 @@ data class DownloadedBook(
         .put("lastOpened", lastOpened).put("spine", spine).put("fraction", fraction.toDouble())
         .put("progress", progress.toDouble()).put("finished", finished)
         .put("saved", saved).put("pendingSync", pendingSync).put("seriesName", seriesName).put("totalPages", totalPages)
+        .put("bookmarks", JSONArray().also { a -> bookmarks.forEach { a.put(it.toJson()) } })
+        .put("local", local)
 
     companion object {
         fun fromJson(o: JSONObject) = DownloadedBook(
@@ -69,6 +91,8 @@ data class DownloadedBook(
             pendingSync = o.optBoolean("pendingSync"),
             seriesName = o.optString("seriesName"),
             totalPages = o.optInt("totalPages"),
+            bookmarks = o.optJSONArray("bookmarks")?.let { a -> List(a.length()) { Bookmark.fromJson(a.getJSONObject(it)) } } ?: emptyList(),
+            local = o.optBoolean("local"),
         )
     }
 }
@@ -78,6 +102,9 @@ sealed class DlState {
     data class Running(val progress: Float, val forReading: Boolean) : DlState() // progress -1 = unknown size
     data class Failed(val message: String) : DlState()
 }
+
+/** A place books can be kept: the app's private storage, shared phone storage, or an SD card. */
+data class StorageOption(val root: String, val label: String, val freeBytes: Long)
 
 /** What the reader should do after checking Kavita's saved position. */
 data class Reconciled(val book: DownloadedBook, val movedToServer: Boolean)
@@ -93,14 +120,21 @@ class LocalLibrary private constructor(context: Context) {
         fun get(context: Context): LocalLibrary =
             instance ?: synchronized(this) { instance ?: LocalLibrary(context).also { instance = it } }
 
-        private const val KEEP_TEMP_BOOKS = 5
-
         /** Kavita's clock vs the phone's: ignore differences smaller than this. */
         private const val CLOCK_SLACK_MS = 2 * 60 * 1000L
     }
 
     private val appContext = context.applicationContext
-    val booksDir = File(appContext.filesDir, "books").apply { mkdirs() }
+    private val prefs = Prefs.get(appContext)
+
+    /** Where downloaded books live; follows the "Where to save books" setting. */
+    val booksDir: File get() = File(rootFor(prefs.storageRoot), "books").apply { mkdirs() }
+
+    private fun rootFor(root: String): File {
+        if (root.isBlank()) return appContext.filesDir
+        val f = File(root)
+        return if (f.exists() || f.mkdirs()) f else appContext.filesDir
+    }
     private val tempDir = File(appContext.filesDir, "online").apply { mkdirs() }
     val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
     private val extractDir = File(appContext.filesDir, "extracted").apply { mkdirs() }
@@ -223,7 +257,139 @@ class LocalLibrary private constructor(context: Context) {
     private fun trimTemporary(keepChapter: Int) {
         val temps = _books.value.filter { !it.saved && it.chapterId != keepChapter }
             .sortedByDescending { maxOf(it.lastOpened, it.addedAt) }
-        temps.drop(KEEP_TEMP_BOOKS - 1).filter { !it.pendingSync }.forEach { remove(it) }
+        temps.drop((prefs.onlineCopies - 1).coerceAtLeast(0)).filter { !it.pendingSync }.forEach { remove(it) }
+    }
+
+    /** Deletes every online (temporary) copy that has nothing left to sync. */
+    fun clearOnline() {
+        _books.value.filter { !it.saved && !it.pendingSync }.forEach { remove(it) }
+    }
+
+    fun savedBytes(): Long = _books.value.filter { it.saved }.sumOf { file(it).length() }
+    fun onlineBytes(): Long = _books.value.filter { !it.saved }.sumOf { file(it).length() }
+
+    // ------------------------------------------------------------------ storage location
+
+    fun storageOptions(): List<StorageOption> {
+        val out = mutableListOf(StorageOption("", "Phone (private to this app)", appContext.filesDir.usableSpace))
+        appContext.getExternalFilesDirs(null).filterNotNull().forEach { d ->
+            val removable = runCatching { Environment.isExternalStorageRemovable(d) }.getOrDefault(false)
+            out += StorageOption(d.absolutePath, if (removable) "SD card" else "Phone (shared storage)", d.usableSpace)
+        }
+        return out
+    }
+
+    /** Moves every downloaded book to [newRoot], then switches the setting. */
+    fun moveStorage(newRoot: String, onDone: (String) -> Unit) {
+        scope.launch {
+            val result = try {
+                val from = booksDir
+                val to = File(rootFor(newRoot), "books").apply { mkdirs() }
+                if (from.canonicalPath == to.canonicalPath) "Already saving there." else {
+                    val saved = _books.value.filter { it.saved }
+                    val needed = saved.sumOf { File(from, it.fileName).length() }
+                    if (needed > to.usableSpace) throw IllegalStateException("Not enough free space there.")
+                    for (b in saved) {
+                        val src = File(from, b.fileName)
+                        if (src.exists()) src.copyTo(File(to, b.fileName), overwrite = true)
+                    }
+                    withContext(Dispatchers.Main) { prefs.storageRoot = newRoot }
+                    for (b in saved) File(from, b.fileName).delete()
+                    "Moved ${saved.size} books."
+                }
+            } catch (e: Exception) {
+                "Couldn't move the books: ${e.message}"
+            }
+            withContext(Dispatchers.Main) { onDone(result) }
+        }
+    }
+
+    // ------------------------------------------------------------------ phone files
+
+    /**
+     * Copies EPUB/PDF files chosen from the phone into the library (shown under
+     * "Phone files"). Calls [onDone] with a short message for the user.
+     */
+    fun importFiles(uris: List<Uri>, onDone: (String) -> Unit) {
+        scope.launch {
+            var added = 0
+            val problems = mutableListOf<String>()
+            for (uri in uris) {
+                try {
+                    if (importOne(uri)) added++
+                } catch (e: Exception) {
+                    problems += (displayName(uri) ?: "a file") + ": " + (e.message ?: "couldn't be read")
+                }
+            }
+            val msg = buildString {
+                append(if (added == 1) "Added 1 book." else "Added $added books.")
+                if (problems.isNotEmpty()) append(" Skipped: ").append(problems.joinToString("; "))
+            }
+            withContext(Dispatchers.Main) { onDone(msg) }
+        }
+    }
+
+    private fun displayName(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment
+
+    private fun importOne(uri: Uri): Boolean {
+        val name = displayName(uri) ?: "book"
+        val mime = appContext.contentResolver.getType(uri) ?: ""
+        val ext = when {
+            name.endsWith(".epub", true) || mime == "application/epub+zip" -> "epub"
+            name.endsWith(".pdf", true) || mime == "application/pdf" -> "pdf"
+            else -> throw IllegalArgumentException("not an EPUB or PDF")
+        }
+        // Stable negative id per file so importing the same file twice doesn't duplicate it.
+        val id = -((name.hashCode().toLong() and 0x3fffffffL).toInt() + 1)
+        if (find(id) != null) return false
+        val fileName = "local_${-id}.$ext"
+        val dest = File(booksDir, fileName)
+        appContext.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+            ?: throw IllegalStateException("couldn't be opened")
+
+        var title = name.substringBeforeLast('.').replace('_', ' ')
+        var author = ""
+        val coverFile = cover(id)
+        if (ext == "epub") {
+            val dir = File(extractDir, id.toString())
+            val epub = Epub.open(dest, dir)
+            if (epub.title.isNotBlank()) title = epub.title
+            author = epub.author
+            epub.cover?.let { File(dir, it) }?.takeIf { it.exists() }?.copyTo(coverFile, overwrite = true)
+        } else {
+            runCatching { renderPdfCover(dest, coverFile) }
+        }
+        val book = DownloadedBook(
+            chapterId = id, volumeId = 0, seriesId = id, libraryId = 0,
+            title = title, author = author, format = ext, fileName = fileName,
+            addedAt = System.currentTimeMillis(), saved = true, seriesName = title, local = true,
+        )
+        mutate { list -> list + book }
+        return true
+    }
+
+    private fun renderPdfCover(pdf: File, out: File) {
+        val pfd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
+        run {
+            PdfRenderer(pfd).use { r -> // closes pfd too
+                if (r.pageCount == 0) return
+                val page = r.openPage(0)
+                try {
+                    val w = 400
+                    val h = (w.toFloat() * page.height / page.width).toInt().coerceIn(1, 1200)
+                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(android.graphics.Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+                } finally {
+                    page.close()
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------------ progress sync
@@ -233,6 +399,7 @@ class LocalLibrary private constructor(context: Context) {
      * another device since), move to it. Offline = keep the phone's position.
      */
     fun reconcile(api: KavitaApi, book: DownloadedBook): Reconciled {
+        if (book.local) return Reconciled(book, false)
         val server = api.serverProgress(book.chapterId) ?: return Reconciled(book, false)
         if (server.modifiedAt <= 0) return Reconciled(book, false)
         val serverIsNewer = server.modifiedAt > book.lastOpened + CLOCK_SLACK_MS
@@ -244,6 +411,7 @@ class LocalLibrary private constructor(context: Context) {
 
     /** Tells Kavita where we are. If offline, remembers to try again later. */
     fun syncProgress(api: KavitaApi, book: DownloadedBook) {
+        if (book.local) return
         scope.launch {
             val ok = runCatching { api.saveProgress(book, book.kavitaPage) }.isSuccess
             val current = find(book.chapterId) ?: return@launch

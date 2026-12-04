@@ -1,44 +1,110 @@
 package net.homelab.library.data
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.runtime.mutableStateOf
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
 
 /**
- * Small settings store. Lives in the app's private storage, which other apps cannot read.
+ * All settings, saved in the app's private storage. Each value is also Compose state, so
+ * changing a setting updates the screen straight away.
+ *
  * The password is kept so the app can sign in again by itself if Kavita forgets the session.
  */
-class Prefs(context: Context) {
-    private val sp = context.applicationContext.getSharedPreferences("home_library", Context.MODE_PRIVATE)
+class Prefs private constructor(context: Context) {
 
-    var serverUrl: String
-        get() = sp.getString("server", "") ?: ""
-        set(v) = sp.edit().putString("server", v).apply()
-    var username: String
-        get() = sp.getString("username", "") ?: ""
-        set(v) = sp.edit().putString("username", v).apply()
-    var password: String
-        get() = sp.getString("password", "") ?: ""
-        set(v) = sp.edit().putString("password", v).apply()
-    var apiKey: String
-        get() = sp.getString("apiKey", "") ?: ""
-        set(v) = sp.edit().putString("apiKey", v).apply()
-    var token: String
-        get() = sp.getString("token", "") ?: ""
-        set(v) = sp.edit().putString("token", v).apply()
+    companion object {
+        @Volatile private var instance: Prefs? = null
+        fun get(context: Context): Prefs =
+            instance ?: synchronized(this) { instance ?: Prefs(context).also { instance = it } }
+
+        const val PREFS_NAME = "home_library"
+    }
+
+    private val sp: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    // ---- account
+    var serverUrl by str("server", "")
+    var username by str("username", "")
+    var password by str("password", "")
+    var apiKey by str("apiKey", "")
+    var token by str("token", "")
 
     val isSetUp: Boolean get() = serverUrl.isNotBlank() && (apiKey.isNotBlank() || token.isNotBlank())
 
-    // Reader settings
-    var textZoom: Int
-        get() = sp.getInt("textZoom", 130)
-        set(v) = sp.edit().putInt("textZoom", v).apply()
-    var theme: String
-        get() = sp.getString("theme", "day") ?: "day"
-        set(v) = sp.edit().putString("theme", v).apply()
-    var plainFont: Boolean
-        get() = sp.getBoolean("plainFont", false)
-        set(v) = sp.edit().putBoolean("plainFont", v).apply()
+    // ---- whole app
+    /** Multiplies every text size in the app (menus, lists, buttons). */
+    var uiScale by float("uiScale", 1.0f)
+    /** "standard" or "atkinson" (Atkinson Hyperlegible, designed for low vision). */
+    var appFont by str("appFont", "standard")
+
+    // ---- reading
+    var textZoom by int("textZoom", 130)
+    var theme by str("theme", "day")
+    /** "book", "literata", "atkinson", "serif", "sans" */
+    var readerFont by str("readerFont", if (sp.getBoolean("plainFont", false)) "sans" else "book")
+    var lineSpacing by float("lineSpacing", 1.55f)
+    /** Side margin in CSS pixels. */
+    var margin by int("margin", 22)
+    var justify by bool("justify", false)
+    var keepScreenOn by bool("keepScreenOn", true)
+    var volumeKeys by bool("volumeKeys", true)
+    /** "zones" = left goes back; "forward" = tapping either side goes forward. */
+    var tapMode by str("tapMode", "zones")
+    /** Reader brightness 0.05..1, or -1 to follow the phone. */
+    var brightness by float("brightness", -1f)
+    var ttsRate by float("ttsRate", 1.0f)
+
+    // ---- books
+    /** "ask", "keep" or "remove" when a book is finished. */
+    var finishAction by str("finishAction", "ask")
+    /** Folder that holds the "books" folder; blank = the app's private storage. */
+    var storageRoot by str("storageRoot", "")
+    var onlineCopies by int("onlineCopies", 5)
+    var myBooksSort by str("myBooksSort", "recent")
 
     fun signOut() {
-        sp.edit().remove("password").remove("apiKey").remove("token").apply()
+        password = ""
+        apiKey = ""
+        token = ""
+    }
+
+    // ---------------------------------------------------------------- state-backed delegates
+
+    private fun str(key: String, def: String) = object : ReadWriteProperty<Any?, String> {
+        val state = mutableStateOf(sp.getString(key, def) ?: def)
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) {
+            state.value = value
+            sp.edit().putString(key, value).apply()
+        }
+    }
+
+    private fun int(key: String, def: Int) = object : ReadWriteProperty<Any?, Int> {
+        val state = mutableStateOf(sp.getInt(key, def))
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) {
+            state.value = value
+            sp.edit().putInt(key, value).apply()
+        }
+    }
+
+    private fun float(key: String, def: Float) = object : ReadWriteProperty<Any?, Float> {
+        val state = mutableStateOf(sp.getFloat(key, def))
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Float) {
+            state.value = value
+            sp.edit().putFloat(key, value).apply()
+        }
+    }
+
+    private fun bool(key: String, def: Boolean) = object : ReadWriteProperty<Any?, Boolean> {
+        val state = mutableStateOf(sp.getBoolean(key, def))
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) {
+            state.value = value
+            sp.edit().putBoolean(key, value).apply()
+        }
     }
 }

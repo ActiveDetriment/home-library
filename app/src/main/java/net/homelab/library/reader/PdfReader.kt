@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -46,7 +47,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.homelab.library.data.Bookmark
 import net.homelab.library.data.DownloadedBook
+import net.homelab.library.data.Prefs
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.LocalLibrary
 import java.io.File
@@ -81,7 +84,7 @@ class PdfDoc(file: File) {
 }
 
 @Composable
-fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onClose: () -> Unit) {
+fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: LocalLibrary, onClose: () -> Unit) {
     var doc by remember { mutableStateOf<PdfDoc?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableIntStateOf(book.spine.coerceAtLeast(0)) }
@@ -92,6 +95,9 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
     var current by remember { mutableStateOf(book) }
 
     var notice by remember { mutableStateOf<String?>(null) }
+    var showBookmarks by remember { mutableStateOf(false) }
+    var finishedNow by remember { mutableStateOf(false) }
+    var removeAfterClose by remember { mutableStateOf(false) }
 
     LaunchedEffect(book.chapterId) {
         try {
@@ -110,9 +116,17 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
         onDispose {
             lib.syncProgress(api, current)
             doc?.close()
+            if (removeAfterClose) lib.remove(current)
         }
     }
-    BackHandler { if (menu) menu = false else onClose() }
+    ReaderWindowEffects(prefs)
+    BackHandler {
+        when {
+            showBookmarks -> showBookmarks = false
+            menu -> menu = false
+            else -> onClose()
+        }
+    }
 
     fun turn(to: Int) {
         val d = doc ?: return
@@ -122,6 +136,8 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
         scale = 1f
         offset = Offset.Zero
     }
+
+    if (prefs.volumeKeys) VolumeKeyPaging { forward -> turn(if (forward) page + 1 else page - 1) }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(0xFF3A3A3A))) {
         val widthPx = with(LocalDensity.current) { maxWidth.toPx() }.toInt()
@@ -142,7 +158,10 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
                 totalPages = d.pageCount,
             )
             lib.update(current)
-            if (finished && !wasFinished) lib.syncProgress(api, current)
+            if (finished && !wasFinished) {
+                lib.syncProgress(api, current)
+                finishedNow = true
+            }
         }
 
         val bmp = bitmap
@@ -175,7 +194,7 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
                                 val w = size.width
                                 when {
                                     menu -> menu = false
-                                    o.x < w * 0.3f -> turn(page - 1)
+                                    o.x < w * 0.3f -> turn(if (prefs.tapMode == "forward") page + 1 else page - 1)
                                     o.x > w * 0.7f -> turn(page + 1)
                                     else -> menu = true
                                 }
@@ -228,14 +247,7 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
         if (menu && d != null) {
             ReaderTopBar(book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
             var sliderPage by remember(page) { mutableFloatStateOf(page.toFloat()) }
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Color(0xF02E4A3B))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            ReaderSettingsPanel(prefs = prefs, epub = false, onChanged = {}, modifier = Modifier.align(Alignment.BottomCenter)) {
                 Text("Page ${sliderPage.toInt() + 1} of ${d.pageCount}", color = Color.White, fontSize = 20.sp)
                 if (d.pageCount > 1) {
                     Slider(
@@ -247,13 +259,50 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
                     )
                 }
                 Text("Pinch or double-tap to zoom.", color = Color.White, fontSize = 16.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BigButton("Bookmark this page", Modifier.weight(1f)) {
+                        val b = Bookmark(page, 0f, "Page ${page + 1}", System.currentTimeMillis())
+                        current = current.copy(bookmarks = current.bookmarks.filterNot { it.spine == page } + b)
+                        lib.update(current)
+                        notice = "Bookmark added."
+                        menu = false
+                    }
+                    BigButton("Bookmarks", Modifier.weight(1f)) { showBookmarks = true; menu = false }
+                }
                 if (!current.saved) {
-                    BigButton("Keep on phone", Modifier.fillMaxWidth()) {
+                    BigButton("Keep this book on the phone", Modifier.fillMaxWidth()) {
                         lib.keep(current)
                         current = current.copy(saved = true)
                     }
                 }
             }
+        }
+
+        if (showBookmarks) {
+            ContentsOverlay(
+                toc = emptyList(),
+                currentSpine = page,
+                bookmarks = current.bookmarks,
+                startOnBookmarks = true,
+                onPickToc = {},
+                onPickBookmark = { showBookmarks = false; turn(it.spine) },
+                onDeleteBookmark = { b ->
+                    current = current.copy(bookmarks = current.bookmarks - b)
+                    lib.update(current)
+                },
+                onClose = { showBookmarks = false },
+            )
+        }
+
+        if (finishedNow) {
+            FinishedDialog(
+                title = current.title,
+                canRemove = current.saved,
+                action = prefs.finishAction,
+                onRemove = { finishedNow = false; removeAfterClose = true; onClose() },
+                onBack = { finishedNow = false; onClose() },
+                onStay = { finishedNow = false },
+            )
         }
     }
 }

@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -13,7 +15,6 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,13 +24,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,7 +44,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,11 +54,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import net.homelab.library.data.Bookmark
 import net.homelab.library.data.DownloadedBook
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.LocalLibrary
 import net.homelab.library.data.Prefs
+import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * Holds the reader's state and drives the WebView. The WebView shows one EPUB chapter
@@ -90,28 +89,22 @@ class EpubController(
     var ready by mutableStateOf(false)
         private set
     var endReached by mutableStateOf(false)
-
-    var textZoom by mutableIntStateOf(prefs.textZoom)
-        private set
-    var theme by mutableStateOf(prefs.theme)
-        private set
-    var plainFont by mutableStateOf(prefs.plainFont)
+    /** Shown briefly at the top of the page. */
+    var notice by mutableStateOf<String?>(null)
+    var speaking by mutableStateOf(false)
         private set
 
     private var webView: WebView? = null
     private var pendingPos = 0f
     private var htmlMode = false
     private var started = false
+    private var lastSyncedSpine = -1
     private val main = Handler(Looper.getMainLooper())
     private val readerJs: String by lazy { context.assets.open("reader.js").bufferedReader().use { it.readText() } }
 
     val spineCount: Int get() = epub?.spine?.size ?: 1
     val fraction: Float get() = if (count <= 1) 0f else page.toFloat() / count
     val bookPercent: Int get() = (((spine + (page + 1f) / count) / spineCount) * 100).toInt().coerceIn(0, 100)
-
-    /** Shown briefly when we jumped to a position saved on another device. */
-    var notice by mutableStateOf<String?>(null)
-    private var lastSyncedSpine = -1
 
     suspend fun openBook() {
         if (epub != null) return
@@ -142,12 +135,13 @@ class EpubController(
     }
 
     private fun styleJson(): String {
-        val c = readerColors(theme)
+        val c = readerColors(prefs.theme)
         return JSONObject()
             .put("bg", c.bgCss).put("fg", c.fgCss).put("link", c.linkCss)
-            .put("plain", plainFont)
-            .put("mh", 22).put("mt", 26).put("mb", 40)
-            .put("lh", 1.55)
+            .put("font", prefs.readerFont)
+            .put("justify", prefs.justify)
+            .put("mh", prefs.margin).put("mt", 26).put("mb", 40)
+            .put("lh", prefs.lineSpacing.toDouble())
             .toString()
     }
 
@@ -174,16 +168,40 @@ class EpubController(
 
     fun goTo(item: TocItem) = load(item.spineIndex, 0f)
 
-    private fun relayout() {
+    fun goTo(b: Bookmark) {
+        if (b.spine == spine && ready) {
+            webView?.evaluateJavascript("window.HL && HL.toPage(Math.round(${b.fraction} * HL.count));", null)
+        } else {
+            load(b.spine, b.fraction)
+        }
+    }
+
+    /** Re-applies text size, font, colours etc. after a setting changes. */
+    fun relayout() {
         if (!ready) return
-        webView?.settings?.textZoom = textZoom
+        webView?.settings?.textZoom = prefs.textZoom
         webView?.evaluateJavascript("window.HL && HL.layout(${styleJson()}, $fraction);", null)
     }
 
-    fun setZoom(z: Int) { textZoom = z; prefs.textZoom = z; relayout() }
-    fun changeTheme(t: String) { theme = t; prefs.theme = t; relayout() }
-    fun changeFont(plain: Boolean) { plainFont = plain; prefs.plainFont = plain; relayout() }
     fun onResized() = relayout()
+
+    private fun chapterTitle(): String {
+        val toc = epub?.toc.orEmpty()
+        return toc.lastOrNull { it.spineIndex <= spine }?.title ?: "Chapter ${spine + 1}"
+    }
+
+    fun addBookmark() {
+        val label = "${chapterTitle()} · page ${page + 1} ($bookPercent%)"
+        val b = Bookmark(spine, fraction, label, System.currentTimeMillis())
+        book = book.copy(bookmarks = book.bookmarks.filterNot { it.spine == b.spine && it.fraction == b.fraction } + b)
+        lib.update(book)
+        notice = "Bookmark added."
+    }
+
+    fun deleteBookmark(b: Bookmark) {
+        book = book.copy(bookmarks = book.bookmarks - b)
+        lib.update(book)
+    }
 
     private fun savePosition() {
         val progress = ((spine + (page + 1f) / count) / spineCount).coerceIn(0f, 1f)
@@ -202,18 +220,138 @@ class EpubController(
     fun keepOnPhone() {
         lib.keep(book)
         book = book.copy(saved = true)
+        notice = "Saved to My Books."
     }
 
     private fun reachedEnd() {
+        stopSpeaking()
         endReached = true
         book = book.copy(finished = true, progress = 1f, totalPages = spineCount, lastOpened = System.currentTimeMillis())
         lib.update(book)
         lib.syncProgress(api, book)
     }
 
-    /** Leaving the reader: tell Kavita how far we got (EPUB "page" = chapter index). */
+    fun removeFromPhone() = lib.remove(book)
+
+    // ------------------------------------------------------------ read aloud
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var speech: List<Pair<String, Int>> = emptyList()
+    private var continueSpeechOnReady = false
+
+    fun startSpeaking() {
+        speaking = true
+        val t = tts
+        if (t != null && ttsReady) {
+            speakChapter()
+            return
+        }
+        if (t != null) return // still starting up
+        tts = TextToSpeech(context) { status ->
+            main.post {
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    tts?.setOnUtteranceProgressListener(listener)
+                    if (speaking) speakChapter()
+                } else {
+                    speaking = false
+                    notice = "Read aloud isn't available. Check the phone's text-to-speech settings."
+                }
+            }
+        }
+    }
+
+    fun stopSpeaking() {
+        speaking = false
+        continueSpeechOnReady = false
+        tts?.stop()
+        webView?.evaluateJavascript("window.HL && HL.stopSpeaking();", null)
+    }
+
+    fun setSpeechRate(rate: Float) {
+        prefs.ttsRate = rate.coerceIn(0.5f, 2.0f)
+        tts?.setSpeechRate(prefs.ttsRate)
+        if (speaking) speakChapter()
+    }
+
+    private fun speakChapter() {
+        val wv = webView ?: return
+        wv.evaluateJavascript("window.HL ? HL.speechText() : '[]'") { raw ->
+            val items = try {
+                val text = JSONTokener(raw).nextValue() as? String ?: "[]"
+                val arr = JSONArray(text)
+                List(arr.length()) { i -> arr.getJSONObject(i).let { it.getString("t") to it.getInt("p") } }
+            } catch (e: Exception) {
+                emptyList()
+            }
+            speech = items
+            val t = tts ?: return@evaluateJavascript
+            t.stop()
+            t.setSpeechRate(prefs.ttsRate)
+            if (items.isEmpty()) {
+                onSpeechChapterDone()
+                return@evaluateJavascript
+            }
+            val max = (TextToSpeech.getMaxSpeechInputLength() - 100).coerceAtLeast(500)
+            items.forEachIndexed { i, (text, _) ->
+                chunks(text, max).forEachIndexed { k, part ->
+                    t.speak(part, TextToSpeech.QUEUE_ADD, null, "$i:$k")
+                }
+            }
+            t.speak(" ", TextToSpeech.QUEUE_ADD, null, "end")
+        }
+    }
+
+    private fun chunks(text: String, max: Int): List<String> {
+        if (text.length <= max) return listOf(text)
+        val out = mutableListOf<String>()
+        var rest = text
+        while (rest.length > max) {
+            val cut = rest.lastIndexOf(". ", max).takeIf { it > max / 2 }?.plus(1) ?: max
+            out += rest.substring(0, cut)
+            rest = rest.substring(cut).trimStart()
+        }
+        if (rest.isNotBlank()) out += rest
+        return out
+    }
+
+    private fun onSpeechChapterDone() {
+        if (!speaking) return
+        if (spine < spineCount - 1) {
+            continueSpeechOnReady = true
+            load(spine + 1, 0f)
+        } else {
+            speaking = false
+            reachedEnd()
+        }
+    }
+
+    private val listener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {
+            val idx = utteranceId?.substringBefore(':')?.toIntOrNull() ?: return
+            main.post {
+                val p = speech.getOrNull(idx)?.second ?: return@post
+                webView?.evaluateJavascript("window.HL && HL.speak($idx, $p);", null)
+            }
+        }
+
+        override fun onDone(utteranceId: String?) {
+            if (utteranceId == "end") main.post { onSpeechChapterDone() }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) {}
+    }
+
+    // ------------------------------------------------------------ lifecycle
+
+    /** Leaving the reader: tell Kavita how far we got and tidy up. */
     fun close() {
         lib.syncProgress(api, book)
+        tts?.stop()
+        tts?.shutdown()
+        tts = null
         webView?.destroy()
         webView = null
     }
@@ -222,6 +360,10 @@ class EpubController(
         @JavascriptInterface
         fun onReady(p: Int, c: Int) = main.post {
             page = p; count = c.coerceAtLeast(1); ready = true; savePosition()
+            if (continueSpeechOnReady && speaking) {
+                continueSpeechOnReady = false
+                speakChapter()
+            }
         }
 
         @JavascriptInterface
@@ -250,12 +392,13 @@ class EpubController(
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/book/", BookPathHandler(dir, htmlMode = false))
             .addPathHandler("/bookhtml/", BookPathHandler(dir, htmlMode = true))
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(ctx))
             .build()
         val wv = WebView(ctx)
         wv.settings.javaScriptEnabled = true
         wv.settings.allowFileAccess = false
         wv.settings.allowContentAccess = false
-        wv.settings.textZoom = textZoom
+        wv.settings.textZoom = prefs.textZoom
         wv.settings.setSupportZoom(false)
         wv.settings.builtInZoomControls = false
         wv.settings.displayZoomControls = false
@@ -286,19 +429,27 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
     val context = LocalContext.current
     val ctl = remember(book.chapterId) { EpubController(context, book, lib, api, prefs) }
     var menu by remember { mutableStateOf(false) }
-    var showToc by remember { mutableStateOf(false) }
+    var contents by remember { mutableStateOf<Boolean?>(null) } // null = closed, true = bookmarks tab
+    var removeAfterClose by remember { mutableStateOf(false) }
 
     LaunchedEffect(ctl) { ctl.openBook() }
-    DisposableEffect(ctl) { onDispose { ctl.close() } }
+    DisposableEffect(ctl) {
+        onDispose {
+            ctl.close()
+            if (removeAfterClose) ctl.removeFromPhone()
+        }
+    }
+    ReaderWindowEffects(prefs)
+    if (prefs.volumeKeys) VolumeKeyPaging { forward -> if (forward) ctl.next() else ctl.prev() }
     BackHandler {
         when {
-            showToc -> showToc = false
+            contents != null -> contents = null
             menu -> menu = false
             else -> onClose()
         }
     }
 
-    val colors = readerColors(ctl.theme)
+    val colors = readerColors(prefs.theme)
     Box(Modifier.fillMaxSize().background(colors.bg)) {
         AndroidView(
             factory = { ctx -> ctl.createWebView(ctx) },
@@ -316,7 +467,7 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
             )
         }
 
-        // Touch layer: left third = back a page, right third = forward, middle = menu. Swipes work too.
+        // Touch layer: left third = back (or forward, if set), right third = forward, middle = menu.
         Box(
             Modifier
                 .fillMaxSize()
@@ -325,7 +476,7 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
                         val w = size.width
                         when {
                             menu -> menu = false
-                            o.x < w * 0.3f -> ctl.prev()
+                            o.x < w * 0.3f -> if (prefs.tapMode == "forward") ctl.next() else ctl.prev()
                             o.x > w * 0.7f -> ctl.next()
                             else -> menu = true
                         }
@@ -360,34 +511,48 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
             CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
 
-        if (menu) {
-            ReaderTopBar(ctl.book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
-            ReaderSettingsPanel(
-                textZoom = ctl.textZoom,
-                theme = ctl.theme,
-                plainFont = ctl.plainFont,
-                onZoom = ctl::setZoom,
-                onTheme = ctl::changeTheme,
-                onPlainFont = ctl::changeFont,
-                extra = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BigButton("Contents", Modifier.weight(1f)) { showToc = true; menu = false }
-                        if (!ctl.book.saved) {
-                            BigButton("Keep on phone", Modifier.weight(1f)) { ctl.keepOnPhone() }
-                        }
-                    }
-                    Text(
-                        "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% read",
-                        color = Color.White, fontSize = 16.sp,
-                    )
-                },
+        if (ctl.speaking && !menu) {
+            SpeechBar(
+                rate = prefs.ttsRate,
+                onSlower = { ctl.setSpeechRate(prefs.ttsRate - 0.15f) },
+                onFaster = { ctl.setSpeechRate(prefs.ttsRate + 0.15f) },
+                onStop = { ctl.stopSpeaking() },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
 
+        if (menu) {
+            ReaderTopBar(ctl.book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
+            ReaderSettingsPanel(
+                prefs = prefs,
+                epub = true,
+                onChanged = { ctl.relayout() },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                Text(
+                    "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% read",
+                    color = Color.White, fontSize = 17.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BigButton("Contents", Modifier.weight(1f)) { contents = false; menu = false }
+                    BigButton("Bookmarks", Modifier.weight(1f)) { contents = true; menu = false }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BigButton("Bookmark this page", Modifier.weight(1f)) { ctl.addBookmark(); menu = false }
+                    BigButton(if (ctl.speaking) "Stop reading" else "Read aloud", Modifier.weight(1f)) {
+                        if (ctl.speaking) ctl.stopSpeaking() else ctl.startSpeaking()
+                        menu = false
+                    }
+                }
+                if (!ctl.book.saved) {
+                    BigButton("Keep this book on the phone", Modifier.fillMaxWidth()) { ctl.keepOnPhone() }
+                }
+            }
+        }
+
         val note = ctl.notice
         if (note != null) {
-            LaunchedEffect(note) { delay(4000); ctl.notice = null }
+            LaunchedEffect(note) { delay(3500); ctl.notice = null }
             Text(
                 note, color = Color.White, fontSize = 18.sp,
                 modifier = Modifier
@@ -398,59 +563,91 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
             )
         }
 
-        if (showToc) {
-            TocOverlay(
+        val c = contents
+        if (c != null) {
+            ContentsOverlay(
                 toc = ctl.epub?.toc ?: emptyList(),
                 currentSpine = ctl.spine,
-                onPick = { showToc = false; ctl.goTo(it) },
-                onClose = { showToc = false },
+                bookmarks = ctl.book.bookmarks,
+                startOnBookmarks = c,
+                onPickToc = { contents = null; ctl.goTo(it) },
+                onPickBookmark = { contents = null; ctl.goTo(it) },
+                onDeleteBookmark = { ctl.deleteBookmark(it) },
+                onClose = { contents = null },
             )
         }
 
         if (ctl.endReached) {
-            AlertDialog(
-                onDismissRequest = { ctl.endReached = false },
-                title = { Text("The End", fontSize = 26.sp) },
-                text = { Text("You've finished \"${ctl.book.title}\".", fontSize = 20.sp) },
-                confirmButton = {
-                    Button(onClick = { ctl.endReached = false; onClose() }) { Text("Back to my books", fontSize = 18.sp) }
-                },
-                dismissButton = {
-                    TextButton(onClick = { ctl.endReached = false }) { Text("Stay here", fontSize = 18.sp) }
-                },
+            FinishedDialog(
+                title = ctl.book.title,
+                canRemove = ctl.book.saved,
+                action = prefs.finishAction,
+                onRemove = { ctl.endReached = false; removeAfterClose = true; onClose() },
+                onBack = { ctl.endReached = false; onClose() },
+                onStay = { ctl.endReached = false },
             )
         }
     }
 }
 
+/** Big, simple controls while the book is being read aloud. */
 @Composable
-private fun TocOverlay(toc: List<TocItem>, currentSpine: Int, onPick: (TocItem) -> Unit, onClose: () -> Unit) {
-    val current = toc.indexOfLast { it.spineIndex <= currentSpine }.coerceAtLeast(0)
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (current - 2).coerceAtLeast(0))
-    Column(Modifier.fillMaxSize().background(Color.White)) {
-        Row(
-            Modifier.fillMaxWidth().background(Color(0xFF2E4A3B)).padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Contents", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            BigButton("Close") { onClose() }
-        }
-        LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-            itemsIndexed(toc) { i, item ->
-                val isCurrent = i == current
-                Text(
-                    item.title,
-                    fontSize = 20.sp,
-                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                    color = if (isCurrent) Color(0xFF2E4A3B) else Color(0xFF1A1A1A),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(if (isCurrent) Color(0xFFE6EFE9) else Color.Transparent)
-                        .clickable { onPick(item) }
-                        .padding(start = (16 + item.depth * 20).dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
-                )
-                HorizontalDivider()
-            }
-        }
+fun SpeechBar(rate: Float, onSlower: () -> Unit, onFaster: () -> Unit, onStop: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Color(0xF02E4A3B))
+            .padding(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BigButton("Stop", Modifier.weight(1f)) { onStop() }
+        BigButton("Slower", Modifier.weight(1f)) { onSlower() }
+        Text("${"%.1f".format(rate)}×", color = Color.White, fontSize = 18.sp)
+        BigButton("Faster", Modifier.weight(1f)) { onFaster() }
     }
+}
+
+/**
+ * Shown at the end of a book. What it offers depends on the "When I finish a book" setting:
+ * ask = offer to remove it; remove = it will be removed when you leave; keep = just "The End".
+ */
+@Composable
+fun FinishedDialog(
+    title: String,
+    canRemove: Boolean,
+    action: String,
+    onRemove: () -> Unit,
+    onBack: () -> Unit,
+    onStay: () -> Unit,
+) {
+    val offerRemove = canRemove && action != "keep"
+    AlertDialog(
+        onDismissRequest = onStay,
+        title = { Text("The End", fontSize = 26.sp) },
+        text = {
+            Text(
+                when {
+                    !offerRemove -> "You've finished \"$title\"."
+                    action == "remove" -> "You've finished \"$title\". It will now be removed from this phone (it stays in the library)."
+                    else -> "You've finished \"$title\". Remove it from this phone to free up space? It stays in the library."
+                },
+                fontSize = 20.sp,
+            )
+        },
+        confirmButton = {
+            if (offerRemove) {
+                Button(onClick = onRemove) { Text(if (action == "remove") "OK" else "Remove it", fontSize = 18.sp) }
+            } else {
+                Button(onClick = onBack) { Text("Back to my books", fontSize = 18.sp) }
+            }
+        },
+        dismissButton = {
+            if (offerRemove) {
+                TextButton(onClick = onBack) { Text(if (action == "remove") "Keep it this time" else "Keep it", fontSize = 18.sp) }
+            } else {
+                TextButton(onClick = onStay) { Text("Stay here", fontSize = 18.sp) }
+            }
+        },
+    )
 }

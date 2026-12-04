@@ -1,6 +1,10 @@
 package net.homelab.library
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -16,6 +20,7 @@ import net.homelab.library.data.SeriesItem
 import net.homelab.library.data.SeriesQuery
 import net.homelab.library.reader.EpubReaderScreen
 import net.homelab.library.reader.PdfReaderScreen
+import net.homelab.library.reader.ReaderKeys
 import net.homelab.library.ui.HomeLibraryTheme
 import net.homelab.library.ui.HomeScreen
 import net.homelab.library.ui.HomeState
@@ -27,15 +32,44 @@ import net.homelab.library.ui.SetupScreen
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val prefs = Prefs.get(this)
         setContent {
-            HomeLibraryTheme { App() }
+            HomeLibraryTheme(uiScale = prefs.uiScale, appFont = prefs.appFont) { App() }
         }
+        handleOpenWith(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleOpenWith(intent)
+    }
+
+    /** "Open with Home Library" from a file manager or download: add the file to Phone files. */
+    private fun handleOpenWith(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri: Uri = intent.data ?: return
+        intent.action = null // don't import again on rotation
+        Toast.makeText(this, "Adding the book to Phone files…", Toast.LENGTH_SHORT).show()
+        LocalLibrary.get(this).importFiles(listOf(uri)) { msg ->
+            Toast.makeText(this, "$msg Find it in My Books → Phone files.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Volume buttons turn pages while a book is open (if that setting is on). */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handler = ReaderKeys.handler
+        val isVolume = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP
+        if (handler != null && isVolume) {
+            if (event.action == KeyEvent.ACTION_DOWN) handler(event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {
         super.onStart()
         // Send any reading positions that were saved while offline.
-        val prefs = Prefs(this)
+        val prefs = Prefs.get(this)
         if (prefs.isSetUp) LocalLibrary.get(this).flushPending(KavitaApi(prefs))
     }
 }
@@ -52,7 +86,7 @@ sealed interface Screen {
 @Composable
 fun App() {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
+    val prefs = remember { Prefs.get(context) }
     val api = remember { KavitaApi(prefs) }
     val lib = remember { LocalLibrary.get(context) }
     val home = remember { HomeState(api) }
@@ -69,6 +103,7 @@ fun App() {
         Screen.Home -> HomeScreen(
             api = api,
             lib = lib,
+            prefs = prefs,
             state = home,
             onOpenBook = { push(Screen.Reader(it.chapterId)) },
             onOpenSeries = { push(Screen.Series(it)) },
@@ -103,7 +138,7 @@ fun App() {
             if (book == null) {
                 LaunchedEffect(screen) { pop() }
             } else if (book.format == "pdf") {
-                PdfReaderScreen(book, api, lib, onClose = { pop() })
+                PdfReaderScreen(book, api, prefs, lib, onClose = { pop() })
             } else {
                 EpubReaderScreen(book, api, prefs, lib, onClose = { pop() })
             }

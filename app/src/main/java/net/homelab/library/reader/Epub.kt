@@ -16,7 +16,14 @@ data class TocItem(val title: String, val spineIndex: Int, val depth: Int)
  *
  * [spine] holds paths relative to the extraction folder, e.g. "OEBPS/Text/ch01.xhtml".
  */
-class Epub(val title: String, val author: String, val spine: List<String>, val toc: List<TocItem>) {
+class Epub(
+    val title: String,
+    val author: String,
+    val spine: List<String>,
+    val toc: List<TocItem>,
+    /** Path of the cover image inside the extraction folder, if the book names one. */
+    val cover: String? = null,
+) {
 
     companion object {
 
@@ -93,7 +100,11 @@ class Epub(val title: String, val author: String, val spine: List<String>, val t
             if (toc.isEmpty() && ncxItem != null) toc = runCatching { ncxToc(dir, ncxItem.href, spineIndex) }.getOrDefault(emptyList())
             if (toc.isEmpty()) toc = spine.indices.map { TocItem("Part ${it + 1}", it, 0) }
 
-            return Epub(title, author, spine, toc)
+            val coverId = descendants(opf, "meta").firstOrNull { it.getAttribute("name") == "cover" }?.getAttribute("content")
+            val cover = manifest.values.firstOrNull { it.props.split(' ').contains("cover-image") }?.href
+                ?: coverId?.let { manifest[it] }?.takeIf { it.type.startsWith("image") }?.href
+
+            return Epub(title, author, spine, toc, cover)
         }
 
         private fun navToc(dir: File, navHref: String, spineIndex: Map<String, Int>): List<TocItem> {

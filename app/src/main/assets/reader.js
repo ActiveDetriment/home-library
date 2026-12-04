@@ -21,8 +21,26 @@
     var mh = s.mh, mt = s.mt, mb = s.mb;
     var colW = W - 2 * mh;
     var colH = H - mt - mb;
-    var font = s.plain ? 'font-family:sans-serif !important;' : '';
-    st.textContent =
+    var FONTS = {
+      literata: "'HL Literata', Georgia, serif",
+      atkinson: "'HL Atkinson', sans-serif",
+      serif: "Georgia, 'Noto Serif', serif",
+      sans: "'Roboto', sans-serif"
+    };
+    var family = FONTS[s.font];
+    var font = family ? 'font-family:' + family + ' !important;' : '';
+    var F = 'https://appassets.androidplatform.net/assets/fonts/';
+    var faces =
+      "@font-face{font-family:'HL Literata';src:url('" + F + "Literata-VF.ttf');font-weight:200 900;font-style:normal;}" +
+      "@font-face{font-family:'HL Literata';src:url('" + F + "Literata-Italic-VF.ttf');font-weight:200 900;font-style:italic;}" +
+      "@font-face{font-family:'HL Atkinson';src:url('" + F + "AtkinsonHyperlegible-Regular.ttf');font-weight:400;font-style:normal;}" +
+      "@font-face{font-family:'HL Atkinson';src:url('" + F + "AtkinsonHyperlegible-Bold.ttf');font-weight:700;font-style:normal;}" +
+      "@font-face{font-family:'HL Atkinson';src:url('" + F + "AtkinsonHyperlegible-Italic.ttf');font-weight:400;font-style:italic;}" +
+      "@font-face{font-family:'HL Atkinson';src:url('" + F + "AtkinsonHyperlegible-BoldItalic.ttf');font-weight:700;font-style:italic;}";
+    var align = s.justify
+      ? 'p,li,blockquote,dd{text-align:justify !important;-webkit-hyphens:auto;hyphens:auto;}'
+      : '';
+    st.textContent = faces +
       'html{height:' + H + 'px !important;width:' + W + 'px !important;overflow:hidden !important;' +
         'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
       'body{box-sizing:content-box !important;height:' + colH + 'px !important;width:auto !important;' +
@@ -40,7 +58,8 @@
         'object-fit:contain;-webkit-column-break-inside:avoid;break-inside:avoid;}' +
       'img{height:auto !important;}' +
       'pre{white-space:pre-wrap !important;}' +
-      'table{max-width:' + colW + 'px !important;table-layout:auto;}';
+      'table{max-width:' + colW + 'px !important;table-layout:auto;}' +
+      '.hl-speaking{background-color:rgba(224,168,0,0.28) !important;}' + align;
   };
 
   HL.measure = function () {
@@ -110,6 +129,40 @@
     }
     var run = function () { HL.layout(s, pos); };
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(run, run); else run();
+  };
+
+  /* Read aloud: text blocks from the current page to the end of the chapter,
+     each with the page it starts on. */
+  HL.blocks = [];
+  HL.speechText = function () {
+    var sel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,pre,figcaption,td';
+    var nodes = Array.prototype.slice.call(document.body.querySelectorAll(sel));
+    // Skip containers whose text is read through a child block.
+    nodes = nodes.filter(function (n) { return !n.querySelector(sel); });
+    var off = HL.page * HL.W;
+    var out = [];
+    HL.blocks = [];
+    nodes.forEach(function (n) {
+      var t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!t) return;
+      var r = n.getBoundingClientRect();
+      var p = Math.floor((r.left + off) / HL.W);
+      if (p < HL.page && Math.floor((r.right - 1 + off) / HL.W) < HL.page) return;
+      HL.blocks.push(n);
+      out.push({ t: t, p: Math.max(p, HL.page) });
+    });
+    return JSON.stringify(out);
+  };
+  HL.speak = function (i, page) {
+    var old = document.querySelector('.hl-speaking');
+    if (old) old.classList.remove('hl-speaking');
+    var n = HL.blocks[i];
+    if (n) n.classList.add('hl-speaking');
+    if (page !== HL.page && page >= 0) HL.toPage(page);
+  };
+  HL.stopSpeaking = function () {
+    var old = document.querySelector('.hl-speaking');
+    if (old) old.classList.remove('hl-speaking');
   };
 
   window.HL = HL;

@@ -4,10 +4,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.sp
+import net.homelab.library.R
 
 val Forest = Color(0xFF2E4A3B)
 val ForestLight = Color(0xFFE6EFE9)
@@ -44,7 +50,34 @@ private val type = Typography(
     labelSmall = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium),
 )
 
+val Atkinson = FontFamily(
+    Font(R.font.atkinson_regular, FontWeight.Normal),
+    Font(R.font.atkinson_bold, FontWeight.Bold),
+    Font(R.font.atkinson_bold, FontWeight.SemiBold),
+)
+
+private fun Typography.withFont(family: FontFamily) = Typography(
+    headlineSmall = headlineSmall.copy(fontFamily = family),
+    titleLarge = titleLarge.copy(fontFamily = family),
+    titleMedium = titleMedium.copy(fontFamily = family),
+    titleSmall = titleSmall.copy(fontFamily = family),
+    bodyLarge = bodyLarge.copy(fontFamily = family),
+    bodyMedium = bodyMedium.copy(fontFamily = family),
+    bodySmall = bodySmall.copy(fontFamily = family),
+    labelLarge = labelLarge.copy(fontFamily = family),
+    labelMedium = labelMedium.copy(fontFamily = family),
+    labelSmall = labelSmall.copy(fontFamily = family),
+)
+
+/**
+ * [uiScale] makes every piece of text in the app bigger (on top of the phone's own setting);
+ * [appFont] = "atkinson" switches all app text to Atkinson Hyperlegible.
+ */
 @Composable
-fun HomeLibraryTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = colors, typography = type, content = content)
+fun HomeLibraryTheme(uiScale: Float = 1f, appFont: String = "standard", content: @Composable () -> Unit) {
+    val base = LocalDensity.current
+    val typography = if (appFont == "atkinson") type.withFont(Atkinson) else type
+    CompositionLocalProvider(LocalDensity provides Density(base.density, base.fontScale * uiScale)) {
+        MaterialTheme(colorScheme = colors, typography = typography, content = content)
+    }
 }
