@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An open book, drawn inside the 72dp safe zone of the 108dp adaptive icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFF4ECD8"
+        android:pathData="M30,38 C38,35 46,35 53,39 L53,74 C46,70 38,70 30,73 Z" />
+    <path
+        android:fillColor="#FFF4ECD8"
+        android:pathData="M55,39 C62,35 70,35 78,38 L78,73 C70,70 62,70 55,74 Z" />
+    <path
+        android:fillColor="#FFE0B860"
+        android:pathData="M58,45 L74,43 L74,46 L58,48 Z M58,52 L74,50 L74,53 L58,55 Z M58,59 L74,57 L74,60 L58,62 Z" />
+</vector>
