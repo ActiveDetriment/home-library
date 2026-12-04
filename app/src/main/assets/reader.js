@@ -48,7 +48,14 @@
       : '';
     var common =
       'body *{color:' + s.fg + ' !important;background-color:transparent !important;' +
-        'max-width:' + colW + 'px !important;' + font + '}' +
+        'max-width:100% !important;box-sizing:border-box !important;' + font + '}' +
+      /* Books often give blocks a fixed width, or width:100% plus a margin, which pushes text
+         off the edge of the page. Let every text block fit the page instead. */
+      'div,p,section,article,aside,header,footer,main,nav,blockquote,figure,figcaption,' +
+        'h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,pre,table,center{' +
+        'width:auto !important;min-width:0 !important;float:none !important;' +
+        'position:static !important;white-space:normal;}' +
+      'pre{white-space:pre-wrap !important;}' +
       'p,li,blockquote,dd,dt,div,span{line-height:inherit !important;}' +
       'a,a *{color:' + s.link + ' !important;text-decoration:none !important;}' +
       'img,svg,video,image{max-width:' + colW + 'px !important;max-height:' + colH + 'px !important;' +

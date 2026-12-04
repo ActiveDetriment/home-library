@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -206,22 +207,40 @@ fun ReaderSettingsPanel(
     }
 }
 
-/** Big, always-visible buttons along the bottom, for people who'd rather not tap or swipe the page. */
+/** Slim, always-visible buttons along the bottom, for people who'd rather not tap or swipe the page. */
 @Composable
 fun PageButtonsBar(status: String, scroll: Boolean, onBack: () -> Unit, onMenu: () -> Unit, onNext: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
             .background(Forest)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (status.isNotBlank()) Text(status, color = Color.White, fontSize = 14.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-            BigButton(if (scroll) "▲  Up" else "◀  Back", Modifier.weight(1f)) { onBack() }
-            BigButton("Menu", Modifier.weight(0.8f)) { onMenu() }
-            BigButton(if (scroll) "Down  ▼" else "Next  ▶", Modifier.weight(1f)) { onNext() }
+        if (status.isNotBlank()) {
+            Text(status, color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, maxLines = 1)
         }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(top = 2.dp, bottom = 2.dp),
+        ) {
+            BarButton(if (scroll) "▲ Up" else "◀ Back", Modifier.weight(1f), onBack)
+            BarButton("Menu", Modifier.weight(1f), onMenu)
+            BarButton(if (scroll) "Down ▼" else "Next ▶", Modifier.weight(1f), onNext)
+        }
+    }
+}
+
+@Composable
+private fun BarButton(label: String, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(44.dp),
+        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Forest),
+    ) {
+        Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
     }
 }
 
