@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -90,17 +91,24 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
     var offset by remember { mutableStateOf(Offset.Zero) }
     var current by remember { mutableStateOf(book) }
 
+    var notice by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(book.chapterId) {
         try {
-            doc = withContext(Dispatchers.IO) { PdfDoc(lib.file(book)) }
+            val rec = withContext(Dispatchers.IO) { lib.reconcile(api, book) }
+            if (rec.movedToServer) {
+                current = rec.book
+                page = rec.book.spine
+                notice = "Picked up where you left off on another device."
+            }
+            doc = withContext(Dispatchers.IO) { PdfDoc(lib.file(current)) }
         } catch (e: Exception) {
             error = "Couldn't open this PDF.\n${e.message ?: ""}"
         }
     }
     DisposableEffect(book.chapterId) {
         onDispose {
-            val pageNum = if (current.finished) (doc?.pageCount ?: 0) else page
-            lib.syncProgress(api, current, pageNum)
+            lib.syncProgress(api, current)
             doc?.close()
         }
     }
@@ -125,13 +133,16 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
             if (p != page) page = p
             bitmap = d.render(p, (widthPx * 1.6f).toInt())
             val finished = p == d.pageCount - 1
+            val wasFinished = current.finished
             current = current.copy(
                 spine = p,
                 progress = (p + 1f) / d.pageCount,
                 finished = current.finished || finished,
                 lastOpened = System.currentTimeMillis(),
+                totalPages = d.pageCount,
             )
             lib.update(current)
+            if (finished && !wasFinished) lib.syncProgress(api, current)
         }
 
         val bmp = bitmap
@@ -201,6 +212,19 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
             )
         }
 
+        val note = notice
+        if (note != null) {
+            LaunchedEffect(note) { delay(4000); notice = null }
+            Text(
+                note, color = Color.White, fontSize = 18.sp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp, start = 16.dp, end = 16.dp)
+                    .background(Color(0xE62E4A3B))
+                    .padding(14.dp),
+            )
+        }
+
         if (menu && d != null) {
             ReaderTopBar(book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
             var sliderPage by remember(page) { mutableFloatStateOf(page.toFloat()) }
@@ -223,6 +247,12 @@ fun PdfReaderScreen(book: DownloadedBook, api: KavitaApi, lib: LocalLibrary, onC
                     )
                 }
                 Text("Pinch or double-tap to zoom.", color = Color.White, fontSize = 16.sp)
+                if (!current.saved) {
+                    BigButton("Keep on phone", Modifier.fillMaxWidth()) {
+                        lib.keep(current)
+                        current = current.copy(saved = true)
+                    }
+                }
             }
         }
     }

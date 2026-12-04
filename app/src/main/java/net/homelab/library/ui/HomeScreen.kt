@@ -3,6 +3,7 @@ package net.homelab.library.ui
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,32 +13,38 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -47,104 +54,61 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import net.homelab.library.data.ApiException
 import net.homelab.library.data.DownloadedBook
+import net.homelab.library.data.KCollection
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.Library
 import net.homelab.library.data.LocalLibrary
 import net.homelab.library.data.SeriesItem
-import java.io.File
+import net.homelab.library.data.SeriesQuery
+import net.homelab.library.data.Tag
 
-/** Browse/search state. Lives for the whole app session so going back doesn't reload or lose your place. */
-class BrowseState(private val api: KavitaApi) {
+/** State for the Find tab: search text, library, sort, plus the result list. */
+class FindState(private val api: KavitaApi) {
     private val scope = MainScope()
     var query by mutableStateOf("")
+        private set
+    var sort by mutableStateOf(SeriesQuery.Sort.Title)
         private set
     var libraries by mutableStateOf<List<Library>>(emptyList())
         private set
     var selectedLib by mutableStateOf<Int?>(null)
         private set
-    val items = mutableStateListOf<SeriesItem>()
-    var loading by mutableStateOf(false)
+    var collections by mutableStateOf<List<KCollection>>(emptyList())
         private set
-    var error by mutableStateOf<String?>(null)
+    var genres by mutableStateOf<List<Tag>>(emptyList())
         private set
-    var end by mutableStateOf(false)
-        private set
-    val grid = LazyGridState()
-
-    private var page = 1
-    private var job: Job? = null
     private var searchJob: Job? = null
-    private var loadedOnce = false
-    private val pageSize = 40
 
-    fun ensureLoaded() { if (!loadedOnce) refresh() }
+    private fun libIds(): List<Int> = selectedLib?.let { listOf(it) } ?: libraries.map { it.id }
 
-    fun refresh() {
-        loadedOnce = true
-        job?.cancel()
-        items.clear()
-        page = 1
-        end = false
-        error = null
-        job = scope.launch {
-            try {
+    val paged = PagedSeries { p, s -> api.series(p, s, SeriesQuery(text = query, libraryIds = libIds(), sort = sort)) }
+
+    fun ensureLoaded() {
+        if (paged.items.isEmpty() && paged.error == null && !paged.loading) {
+            paged.refresh(before = {
                 if (libraries.isEmpty()) {
                     // Only ebook-type libraries (Book, Light Novel) get a filter chip.
                     libraries = api.libraries().filter { it.type == 2 || it.type == 4 }
                 }
-                loadPage()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = (e as? ApiException)?.message ?: "Couldn't load the library: ${e.message}"
-            }
-        }
-    }
-
-    fun loadMore() {
-        if (loading || end || error != null || job?.isActive == true) return
-        job = scope.launch {
-            try {
-                loadPage()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                error = (e as? ApiException)?.message ?: "Couldn't load more: ${e.message}"
-            }
-        }
-    }
-
-    private suspend fun loadPage() {
-        loading = true
-        try {
-            val ids = selectedLib?.let { listOf(it) } ?: libraries.map { it.id }.ifEmpty { null }
-            val result = api.series(page, pageSize, query, ids)
-            items.addAll(result.filter { r -> items.none { it.id == r.id } })
-            page++
-            if (result.size < pageSize) end = true
-        } finally {
-            loading = false
+                if (collections.isEmpty()) collections = runCatching { api.collections() }.getOrDefault(emptyList())
+                if (genres.isEmpty()) genres = runCatching { api.genres(libIds()) }.getOrDefault(emptyList())
+            })
         }
     }
 
@@ -153,16 +117,21 @@ class BrowseState(private val api: KavitaApi) {
         searchJob?.cancel()
         searchJob = scope.launch {
             delay(500)
-            refresh()
-            grid.scrollToItem(0)
+            paged.refresh()
+            paged.scrollToTop()
         }
     }
 
-    fun pickLibrary(id: Int?) {
-        selectedLib = id
-        refresh()
-        scope.launch { grid.scrollToItem(0) }
-    }
+    fun pickLibrary(id: Int?) { selectedLib = id; paged.refresh(); paged.scrollToTop() }
+    fun pickSort(s: SeriesQuery.Sort) { sort = s; paged.refresh(); paged.scrollToTop() }
+}
+
+/** Everything the home tabs need to remember while you visit other screens. */
+class HomeState(api: KavitaApi) {
+    var tab by mutableIntStateOf(-1)
+    val find = FindState(api)
+    val favorites = PagedSeries { p, s -> api.favorites(p, s) }
+    val history = PagedSeries { p, s -> api.series(p, s, SeriesQuery(onlyStarted = true, sort = SeriesQuery.Sort.LastRead)) }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -170,38 +139,95 @@ class BrowseState(private val api: KavitaApi) {
 fun HomeScreen(
     api: KavitaApi,
     lib: LocalLibrary,
-    browse: BrowseState,
+    state: HomeState,
     onOpenBook: (DownloadedBook) -> Unit,
     onOpenSeries: (SeriesItem) -> Unit,
+    onOpenList: (String, SeriesQuery) -> Unit,
     onSettings: () -> Unit,
 ) {
-    val books by lib.books.collectAsState()
-    var tab by remember { mutableIntStateOf(if (books.isEmpty()) 1 else 0) }
+    val all by lib.books.collectAsState()
+    val saved = remember(all) { all.filter { it.saved } }
+    val tab = if (state.tab < 0) (if (saved.isEmpty()) 1 else 0) else state.tab.coerceIn(0, 3)
+    val titles = listOf("My Books", "Find Books", "Favorites", "History")
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Home Library") },
+                title = { Text(titles[tab]) },
                 actions = {
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = Color.White) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Forest, titleContentColor = Color.White),
             )
         },
-    ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            TabRow(selectedTabIndex = tab, containerColor = ForestLight, contentColor = Forest) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, modifier = Modifier.height(60.dp)) {
-                    Text("My Books (${books.size})", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Tab(selected = tab == 1, onClick = { tab = 1 }, modifier = Modifier.height(60.dp)) {
-                    Text("Find Books", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        bottomBar = {
+            NavigationBar(containerColor = ForestLight) {
+                val icons = listOf(Icons.Filled.Home, Icons.Filled.Search, Icons.Filled.Favorite, Icons.AutoMirrored.Filled.List)
+                val labels = listOf("My Books", "Find", "Favorites", "History")
+                labels.forEachIndexed { i, label ->
+                    NavigationBarItem(
+                        selected = tab == i,
+                        onClick = { state.tab = i },
+                        icon = { Icon(icons[i], contentDescription = null) },
+                        label = { Text(label, fontSize = 15.sp, maxLines = 1) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color.White,
+                            indicatorColor = Forest,
+                            selectedTextColor = Forest,
+                        ),
+                    )
                 }
             }
-            if (tab == 0) {
-                MyBooks(books, lib, onOpenBook, onFind = { tab = 1 })
-            } else {
-                FindBooks(api, lib, browse, books, onOpenSeries)
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                0 -> MyBooks(
+                    saved, lib, onOpenBook,
+                    onDetails = { b -> onOpenSeries(SeriesItem(b.seriesId, b.seriesName.ifBlank { b.title }, b.libraryId, 0)) },
+                    onFind = { state.tab = 1 },
+                )
+                1 -> FindBooks(api, lib, state.find, onOpenSeries, onOpenList)
+                2 -> {
+                    LaunchedEffect(Unit) { state.favorites.refreshIfStale(10_000) }
+                    SeriesGrid(
+                        state.favorites, api, lib,
+                        emptyText = "No favorites yet.\n\nOpen any book and tap \"Add to Favorites\".",
+                        showProgress = true, onOpen = onOpenSeries,
+                    )
+                }
+                else -> {
+                    LaunchedEffect(Unit) { state.history.refreshIfStale(10_000) }
+                    SeriesGrid(
+                        state.history, api, lib,
+                        emptyText = "Nothing read yet. Books you start (here or on the Kavita website) show up here.",
+                        showProgress = true, onOpen = onOpenSeries,
+                        errorExtra = { LocalHistory(all, onOpenBook) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Offline fallback for History: books opened on this phone. */
+@Composable
+private fun LocalHistory(all: List<DownloadedBook>, onOpenBook: (DownloadedBook) -> Unit) {
+    val recent = remember(all) { all.filter { it.lastOpened > 0 }.sortedByDescending { it.lastOpened }.take(10) }
+    if (recent.isEmpty()) return
+    Column(Modifier.fillMaxWidth()) {
+        Text("Recently read on this phone", style = MaterialTheme.typography.titleMedium)
+        Spacer(Modifier.height(8.dp))
+        LazyColumn(Modifier.heightIn(max = 400.dp)) {
+            items(recent, key = { it.chapterId }) { b ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpenBook(b) }.padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(b.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f), maxLines = 2)
+                    Text("${(b.progress * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                }
+                HorizontalDivider()
             }
         }
     }
@@ -209,21 +235,25 @@ fun HomeScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MyBooks(books: List<DownloadedBook>, lib: LocalLibrary, onOpen: (DownloadedBook) -> Unit, onFind: () -> Unit) {
-    var toRemove by remember { mutableStateOf<DownloadedBook?>(null) }
+private fun MyBooks(
+    books: List<DownloadedBook>,
+    lib: LocalLibrary,
+    onOpen: (DownloadedBook) -> Unit,
+    onDetails: (DownloadedBook) -> Unit,
+    onFind: () -> Unit,
+) {
+    var chosen by remember { mutableStateOf<DownloadedBook?>(null) }
+    var confirmRemove by remember { mutableStateOf<DownloadedBook?>(null) }
     if (books.isEmpty()) {
         Column(
             Modifier.fillMaxSize().padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                "No books on this phone yet.",
-                style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center,
-            )
+            Text("No books on this phone yet.", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
             Text(
-                "Find a book in the library and tap Download. It will then be here, ready to read even without internet.",
+                "Find a book and tap \"Download to phone\". It will then be here, ready to read even without internet.",
                 style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(24.dp))
@@ -242,12 +272,10 @@ private fun MyBooks(books: List<DownloadedBook>, lib: LocalLibrary, onOpen: (Dow
         modifier = Modifier.fillMaxSize(),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Text("Tap a book to read. Press and hold to remove it from the phone.", style = MaterialTheme.typography.bodySmall)
+            Text("Tap a book to read. Press and hold for more options.", style = MaterialTheme.typography.bodySmall)
         }
         items(sorted, key = { it.chapterId }) { book ->
-            Column(
-                Modifier.combinedClickable(onClick = { onOpen(book) }, onLongClick = { toRemove = book }),
-            ) {
+            Column(Modifier.combinedClickable(onClick = { onOpen(book) }, onLongClick = { chosen = book })) {
                 Cover("local-${book.seriesId}", book.title, Modifier.fillMaxWidth()) {
                     CoverCache.decode(lib.cover(book.seriesId))
                 }
@@ -273,15 +301,33 @@ private fun MyBooks(books: List<DownloadedBook>, lib: LocalLibrary, onOpen: (Dow
         }
     }
 
-    toRemove?.let { book ->
+    chosen?.let { book ->
         AlertDialog(
-            onDismissRequest = { toRemove = null },
+            onDismissRequest = { chosen = null },
+            title = { Text(book.title, maxLines = 3, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(onClick = { chosen = null; onOpen(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Read") }
+                    OutlinedButton(onClick = { chosen = null; onDetails(book) }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                        Text("Book details")
+                    }
+                    OutlinedButton(onClick = { chosen = null; confirmRemove = book }, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                        Text("Remove from phone")
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { chosen = null }) { Text("Cancel") } },
+        )
+    }
+
+    confirmRemove?.let { book ->
+        AlertDialog(
+            onDismissRequest = { confirmRemove = null },
             title = { Text("Remove from phone?") },
             text = { Text("\"${book.title}\" will be deleted from this phone. It stays in the library, so you can download it again any time.") },
-            confirmButton = {
-                Button(onClick = { lib.remove(book); toRemove = null }) { Text("Remove") }
-            },
-            dismissButton = { TextButton(onClick = { toRemove = null }) { Text("Keep it") } },
+            confirmButton = { Button(onClick = { lib.remove(book); confirmRemove = null }) { Text("Remove") } },
+            dismissButton = { TextButton(onClick = { confirmRemove = null }) { Text("Keep it") } },
         )
     }
 }
@@ -290,121 +336,97 @@ private fun MyBooks(books: List<DownloadedBook>, lib: LocalLibrary, onOpen: (Dow
 private fun FindBooks(
     api: KavitaApi,
     lib: LocalLibrary,
-    browse: BrowseState,
-    books: List<DownloadedBook>,
+    find: FindState,
     onOpenSeries: (SeriesItem) -> Unit,
+    onOpenList: (String, SeriesQuery) -> Unit,
 ) {
-    val context = LocalContext.current
-    LaunchedEffect(Unit) { browse.ensureLoaded() }
-    LaunchedEffect(browse) {
-        snapshotFlow { browse.grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { last -> if (last >= browse.items.size - 8) browse.loadMore() }
-    }
-    val onPhone = remember(books) { books.map { it.seriesId }.toSet() }
+    LaunchedEffect(Unit) { find.ensureLoaded() }
+    var picker by remember { mutableStateOf<String?>(null) } // "collections" or "genres"
 
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
-            value = browse.query,
-            onValueChange = { browse.search(it) },
+            value = find.query,
+            onValueChange = { find.search(it) },
             singleLine = true,
             placeholder = { Text("Search by title") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             trailingIcon = {
-                if (browse.query.isNotEmpty()) {
-                    IconButton(onClick = { browse.search("") }) { Icon(Icons.Filled.Clear, "Clear search") }
+                if (find.query.isNotEmpty()) {
+                    IconButton(onClick = { find.search("") }) { Icon(Icons.Filled.Clear, "Clear search") }
                 }
             },
             textStyle = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 12.dp),
         )
-        if (browse.libraries.size > 1) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = browse.selectedLib == null, onClick = { browse.pickLibrary(null) },
-                    label = { Text("All", fontSize = 18.sp) }, modifier = Modifier.height(44.dp),
-                )
-                browse.libraries.forEach { l ->
-                    FilterChip(
-                        selected = browse.selectedLib == l.id, onClick = { browse.pickLibrary(l.id) },
-                        label = { Text(l.name, fontSize = 18.sp) }, modifier = Modifier.height(44.dp),
-                    )
-                }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FindChip("A–Z", find.sort == SeriesQuery.Sort.Title) { find.pickSort(SeriesQuery.Sort.Title) }
+            FindChip("Newest", find.sort == SeriesQuery.Sort.Newest) { find.pickSort(SeriesQuery.Sort.Newest) }
+            FindChip("My top rated", find.sort == SeriesQuery.Sort.MyRating) { find.pickSort(SeriesQuery.Sort.MyRating) }
+            if (find.genres.isNotEmpty()) {
+                OutlinedButton(onClick = { picker = "genres" }, modifier = Modifier.height(44.dp)) { Text("Genres", fontSize = 17.sp) }
+            }
+            if (find.collections.isNotEmpty()) {
+                OutlinedButton(onClick = { picker = "collections" }, modifier = Modifier.height(44.dp)) { Text("Collections", fontSize = 17.sp) }
             }
         }
+        if (find.libraries.size > 1) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FindChip("All libraries", find.selectedLib == null) { find.pickLibrary(null) }
+                find.libraries.forEach { l -> FindChip(l.name, find.selectedLib == l.id) { find.pickLibrary(l.id) } }
+            }
+        }
+        SeriesGrid(
+            find.paged, api, lib,
+            emptyText = if (find.query.isBlank()) "No books found in the library." else "No books match \"${find.query}\".",
+            showProgress = true,
+            onOpen = onOpenSeries,
+        )
+    }
 
-        val err = browse.error
-        when {
-            err != null && browse.items.isEmpty() -> Column(
-                Modifier.fillMaxSize().padding(28.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(err, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "Books already on the phone are still in My Books.",
-                    style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(20.dp))
-                Button(onClick = { browse.refresh() }, modifier = Modifier.height(56.dp)) { Text("Try again") }
-            }
-            browse.items.isEmpty() && browse.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-            browse.items.isEmpty() && browse.end -> Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (browse.query.isBlank()) "No books found in the library." else "No books match \"${browse.query}\".",
-                    style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-                )
-            }
-            else -> LazyVerticalGrid(
-                columns = GridCells.Adaptive(150.dp),
-                state = browse.grid,
-                contentPadding = PaddingValues(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(browse.items, key = { it.id }) { s ->
-                    Column(Modifier.clickable { onOpenSeries(s) }) {
-                        Cover("remote-${s.id}", s.name, Modifier.fillMaxWidth()) {
-                            remoteCover(api, File(context.cacheDir, "covers"), lib, s.id)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(s.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        if (s.id in onPhone) {
-                            Text("✓ On this phone", style = MaterialTheme.typography.labelMedium, color = Forest)
-                        }
-                    }
-                }
-                if (browse.loading || (err != null)) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                            if (err != null) {
-                                TextButton(onClick = { browse.refresh() }) { Text("Couldn't load more. Try again") }
-                            } else {
-                                CircularProgressIndicator()
-                            }
-                        }
-                    }
-                }
-            }
+    when (picker) {
+        "genres" -> PickerDialog("Genres", find.genres.map { it.id to it.title }, onDismiss = { picker = null }) { id, title ->
+            picker = null
+            onOpenList(title, SeriesQuery(genreId = id))
+        }
+        "collections" -> PickerDialog(
+            "Collections", find.collections.map { it.id to "${it.title} (${it.itemCount})" }, onDismiss = { picker = null },
+        ) { id, _ ->
+            picker = null
+            val title = find.collections.firstOrNull { it.id == id }?.title ?: "Collection"
+            onOpenList(title, SeriesQuery(collectionId = id))
         }
     }
 }
 
-/** Cover from Kavita, cached on disk; prefers the copy saved with a downloaded book. */
-fun remoteCover(api: KavitaApi, cacheDir: File, lib: LocalLibrary, seriesId: Int): androidx.compose.ui.graphics.ImageBitmap? {
-    val local = lib.cover(seriesId)
-    if (local.exists()) return CoverCache.decode(local)
-    val f = File(cacheDir, "$seriesId.jpg")
-    if (!f.exists()) {
-        val bytes = api.fetchBytes(api.seriesCoverUrl(seriesId)) ?: return null
-        cacheDir.mkdirs()
-        f.writeBytes(bytes)
-    }
-    return CoverCache.decode(f)
+@Composable
+private fun FindChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(selected = selected, onClick = onClick, label = { Text(label, fontSize = 17.sp) }, modifier = Modifier.height(44.dp))
+}
+
+@Composable
+private fun PickerDialog(title: String, options: List<Pair<Int, String>>, onDismiss: () -> Unit, onPick: (Int, String) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 460.dp)) {
+                items(options, key = { it.first }) { (id, label) ->
+                    Text(
+                        label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(id, label) }.padding(vertical = 14.dp),
+                    )
+                    HorizontalDivider()
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }

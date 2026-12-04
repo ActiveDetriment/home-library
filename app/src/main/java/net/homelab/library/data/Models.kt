@@ -2,10 +2,22 @@ package net.homelab.library.data
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 
 data class Library(val id: Int, val name: String, val type: Int)
 
-data class SeriesItem(val id: Int, val name: String, val libraryId: Int, val format: Int)
+data class SeriesItem(
+    val id: Int,
+    val name: String,
+    val libraryId: Int,
+    val format: Int,
+    val pages: Int = 0,
+    val pagesRead: Int = 0,
+) {
+    val percentRead: Int get() = if (pages <= 0) 0 else ((pagesRead * 100f) / pages).toInt().coerceIn(0, 100)
+}
 
 /** One downloadable book (a Kavita chapter that is a single EPUB or PDF file). */
 data class BookEntry(
@@ -19,7 +31,38 @@ data class BookEntry(
     val pagesRead: Int,
 )
 
-data class SeriesDetail(val summary: String, val authors: List<String>)
+data class Person(val id: Int, val name: String)
+data class Tag(val id: Int, val title: String)
+
+data class SeriesDetail(
+    val summary: String,
+    val writers: List<Person>,
+    val genres: List<Tag>,
+    val tags: List<Tag>,
+    val publishers: List<String>,
+    val releaseYear: Int,
+    val language: String,
+    val ageRating: Int,
+) {
+    val authors: List<String> get() = writers.map { it.name }
+}
+
+/** Per-user numbers for a series from /api/Series/{id}. */
+data class SeriesInfo(
+    val pages: Int,
+    val pagesRead: Int,
+    val userRating: Float,
+    val hasUserRated: Boolean,
+    val avgHoursToRead: Float,
+    val wordCount: Long,
+) {
+    val percentRead: Int get() = if (pages <= 0) 0 else ((pagesRead * 100f) / pages).toInt().coerceIn(0, 100)
+}
+
+data class KCollection(val id: Int, val title: String, val itemCount: Int)
+
+/** Kavita's saved reading position for a chapter. [modifiedAt] is epoch millis (0 = never read). */
+data class ServerProgress(val pageNum: Int, val modifiedAt: Long)
 
 data class LoginResult(val token: String, val apiKey: String, val roles: List<String>, val username: String) {
     val canDownload: Boolean get() = roles.any { it.equals("Download", true) || it.equals("Admin", true) }
@@ -31,6 +74,25 @@ object KFormat {
     const val PDF = 4
 }
 
+object AgeRatings {
+    fun label(v: Int): String? = when (v) {
+        2 -> "Early Childhood"
+        3 -> "Everyone"
+        4 -> "G"
+        5 -> "Everyone 10+"
+        6 -> "PG"
+        7 -> "Kids to Adults"
+        8 -> "Teen"
+        9 -> "MA15+"
+        10 -> "Mature 17+"
+        11 -> "M"
+        12 -> "R18+"
+        13 -> "Adults Only 18+"
+        14 -> "X18+"
+        else -> null
+    }
+}
+
 /**
  * Pure JSON -> model parsing, kept apart from networking so it can be unit tested.
  */
@@ -40,10 +102,10 @@ object Parse {
         val o = JSONObject(json)
         val roles = o.optJSONArray("roles")?.let { arr -> List(arr.length()) { arr.optString(it) } } ?: emptyList()
         return LoginResult(
-            token = o.optStringOrEmpty("token"),
-            apiKey = o.optStringOrEmpty("apiKey"),
+            token = o.str("token"),
+            apiKey = o.str("apiKey"),
             roles = roles,
-            username = o.optStringOrEmpty("username"),
+            username = o.str("username"),
         )
     }
 
@@ -51,17 +113,37 @@ object Parse {
         val arr = JSONArray(json)
         return List(arr.length()) { i ->
             val o = arr.getJSONObject(i)
-            Library(o.optInt("id"), o.optStringOrEmpty("name"), o.optInt("type"))
+            Library(o.optInt("id"), o.str("name"), o.optInt("type"))
         }
+    }
+
+    fun seriesItem(o: JSONObject): SeriesItem {
+        val name = o.str("localizedName").ifBlank { o.str("name") }
+        return SeriesItem(
+            id = o.optInt("id"),
+            name = name,
+            libraryId = o.optInt("libraryId"),
+            format = o.optInt("format"),
+            pages = o.optInt("pages"),
+            pagesRead = o.optInt("pagesRead"),
+        )
     }
 
     fun series(json: String): List<SeriesItem> {
         val arr = JSONArray(json)
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            val name = o.optStringOrEmpty("localizedName").ifBlank { o.optStringOrEmpty("name") }
-            SeriesItem(o.optInt("id"), name, o.optInt("libraryId"), o.optInt("format"))
-        }
+        return List(arr.length()) { i -> seriesItem(arr.getJSONObject(i)) }
+    }
+
+    fun seriesInfo(json: String): SeriesInfo {
+        val o = JSONObject(json)
+        return SeriesInfo(
+            pages = o.optInt("pages"),
+            pagesRead = o.optInt("pagesRead"),
+            userRating = o.optDouble("userRating", 0.0).toFloat(),
+            hasUserRated = o.optBoolean("hasUserRated"),
+            avgHoursToRead = o.optDouble("avgHoursToRead", 0.0).toFloat(),
+            wordCount = o.optLong("wordCount"),
+        )
     }
 
     /**
@@ -74,7 +156,7 @@ object Parse {
         val out = mutableListOf<BookEntry>()
         for (v in 0 until vols.length()) {
             val vol = vols.getJSONObject(v)
-            val volName = vol.optStringOrEmpty("name")
+            val volName = vol.str("name")
             val chapters = vol.optJSONArray("chapters") ?: continue
             for (c in 0 until chapters.length()) {
                 val ch = chapters.getJSONObject(c)
@@ -86,42 +168,110 @@ object Parse {
                     KFormat.PDF -> "pdf"
                     else -> continue
                 }
-                val chapTitle = ch.optStringOrEmpty("titleName").ifBlank { ch.optStringOrEmpty("title") }
+                val chapTitle = ch.str("titleName").ifBlank { ch.str("title") }
                 out += BookEntry(
                     chapterId = ch.optInt("id"),
                     volumeId = vol.optInt("id"),
                     seriesId = seriesId,
-                    title = chapTitle,
+                    title = chapTitle.ifBlank { volName },
                     format = format,
                     bytes = f.optLong("bytes"),
                     pages = ch.optInt("pages"),
                     pagesRead = ch.optInt("pagesRead"),
-                ).let { it.copy(title = it.title.ifBlank { volName }) }
+                )
             }
         }
         // A single book just uses the series name. Several books keep their own titles,
         // falling back to "Book N" when Kavita has nothing useful (e.g. "-100000").
         if (out.size == 1) return listOf(out[0].copy(title = seriesName))
         return out.mapIndexed { i, b ->
-            val bad = b.title.isBlank() || b.title.startsWith("-") || b.title == "0" || b.title.all { it.isDigit() || it == '.' }
+            val bad = b.title.isBlank() || b.title.startsWith("-") || b.title.all { it.isDigit() || it == '.' }
             b.copy(title = if (bad) "$seriesName – Book ${i + 1}" else b.title)
         }
     }
 
     fun detail(json: String): SeriesDetail {
         val o = JSONObject(json)
-        val writers = o.optJSONArray("writers")
-        val authors = if (writers == null) emptyList() else List(writers.length()) { i ->
-            writers.optJSONObject(i)?.optStringOrEmpty("name") ?: ""
-        }.filter { it.isNotBlank() }
-        return SeriesDetail(stripHtml(o.optStringOrEmpty("summary")), authors)
+        fun people(key: String): List<Person> {
+            val a = o.optJSONArray(key) ?: return emptyList()
+            return List(a.length()) { i ->
+                val p = a.optJSONObject(i)
+                Person(p?.optInt("id") ?: 0, p?.str("name") ?: "")
+            }.filter { it.name.isNotBlank() }
+        }
+        fun tags(key: String): List<Tag> {
+            val a = o.optJSONArray(key) ?: return emptyList()
+            return List(a.length()) { i ->
+                val t = a.optJSONObject(i)
+                Tag(t?.optInt("id") ?: 0, t?.str("title") ?: "")
+            }.filter { it.title.isNotBlank() }
+        }
+        return SeriesDetail(
+            summary = stripHtml(o.str("summary")),
+            writers = people("writers"),
+            genres = tags("genres"),
+            tags = tags("tags"),
+            publishers = people("publishers").map { it.name },
+            releaseYear = o.optInt("releaseYear"),
+            language = o.str("language"),
+            ageRating = o.optInt("ageRating"),
+        )
     }
 
-    fun progressPage(json: String): Int? {
+    fun related(json: String): List<SeriesItem> {
+        val o = JSONObject(json)
+        val keys = listOf(
+            "parent", "prequels", "sequels", "contains", "sideStories", "spinOffs",
+            "others", "editions", "alternativeVersions", "alternativeSettings",
+        )
+        val out = LinkedHashMap<Int, SeriesItem>()
+        for (k in keys) {
+            val a = o.optJSONArray(k) ?: continue
+            for (i in 0 until a.length()) {
+                val s = seriesItem(a.getJSONObject(i))
+                out.putIfAbsent(s.id, s)
+            }
+        }
+        return out.values.toList()
+    }
+
+    fun collections(json: String): List<KCollection> {
+        val a = JSONArray(json)
+        return List(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            KCollection(o.optInt("id"), o.str("title"), o.optInt("itemCount"))
+        }.filter { it.title.isNotBlank() }
+    }
+
+    fun genres(json: String): List<Tag> {
+        val a = JSONArray(json)
+        return List(a.length()) { i ->
+            val o = a.getJSONObject(i)
+            Tag(o.optInt("id"), o.str("title"))
+        }.filter { it.title.isNotBlank() }.sortedBy { it.title.lowercase() }
+    }
+
+    /** /api/Rating/overall-series: averageScore is 0..100 (stars x 20); 0 means no other ratings. */
+    fun averageScore(json: String): Int = JSONObject(json).optInt("averageScore")
+
+    fun progressPage(json: String): Int? = progress(json)?.pageNum
+
+    fun progress(json: String): ServerProgress? {
         if (json.isBlank()) return null
         val o = JSONObject(json)
         if (!o.has("pageNum")) return null
-        return o.optInt("pageNum")
+        return ServerProgress(o.optInt("pageNum"), parseUtc(o.str("lastModifiedUtc")))
+    }
+
+    /** .NET UTC dates sometimes come without a "Z". Year-1 dates mean "never". */
+    fun parseUtc(s: String): Long {
+        if (s.isBlank() || s.startsWith("0001")) return 0
+        return try {
+            if (s.endsWith("Z") || s.contains('+')) Instant.parse(s.replace(Regex("\\+00:00$"), "Z")).toEpochMilli()
+            else LocalDateTime.parse(s).toInstant(ZoneOffset.UTC).toEpochMilli()
+        } catch (e: Exception) {
+            0
+        }
     }
 
     fun stripHtml(s: String): String =
@@ -133,6 +283,6 @@ object Parse {
             .trim()
 
     /** org.json's optString returns the text "null" for JSON nulls; we want "". */
-    private fun JSONObject.optStringOrEmpty(key: String): String =
+    private fun JSONObject.str(key: String): String =
         if (isNull(key)) "" else optString(key, "")
 }

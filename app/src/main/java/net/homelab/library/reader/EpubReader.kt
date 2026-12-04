@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import net.homelab.library.data.DownloadedBook
 import net.homelab.library.data.KavitaApi
@@ -106,10 +109,24 @@ class EpubController(
     val fraction: Float get() = if (count <= 1) 0f else page.toFloat() / count
     val bookPercent: Int get() = (((spine + (page + 1f) / count) / spineCount) * 100).toInt().coerceIn(0, 100)
 
+    /** Shown briefly when we jumped to a position saved on another device. */
+    var notice by mutableStateOf<String?>(null)
+    private var lastSyncedSpine = -1
+
     suspend fun openBook() {
         if (epub != null) return
         try {
-            epub = withContext(Dispatchers.IO) { Epub.open(lib.file(book), lib.extracted(book)) }
+            val (opened, rec) = coroutineScope {
+                val rec = async(Dispatchers.IO) { lib.reconcile(api, book) }
+                val opened = withContext(Dispatchers.IO) { Epub.open(lib.file(book), lib.extracted(book)) }
+                opened to rec.await()
+            }
+            if (rec.movedToServer) {
+                book = rec.book
+                notice = "Picked up where you left off on another device."
+            }
+            lastSyncedSpine = book.spine
+            epub = opened
             maybeStart()
         } catch (e: Exception) {
             error = "Couldn't open this book.\n${e.message ?: ""}"
@@ -172,21 +189,31 @@ class EpubController(
         val progress = ((spine + (page + 1f) / count) / spineCount).coerceIn(0f, 1f)
         book = book.copy(
             spine = spine, fraction = fraction, progress = progress,
-            lastOpened = System.currentTimeMillis(),
+            lastOpened = System.currentTimeMillis(), totalPages = spineCount,
         )
         lib.update(book)
+        // Kavita tracks EPUBs by chapter, so tell it whenever the chapter changes.
+        if (spine != lastSyncedSpine) {
+            lastSyncedSpine = spine
+            lib.syncProgress(api, book)
+        }
+    }
+
+    fun keepOnPhone() {
+        lib.keep(book)
+        book = book.copy(saved = true)
     }
 
     private fun reachedEnd() {
         endReached = true
-        book = book.copy(finished = true, progress = 1f)
+        book = book.copy(finished = true, progress = 1f, totalPages = spineCount, lastOpened = System.currentTimeMillis())
         lib.update(book)
+        lib.syncProgress(api, book)
     }
 
     /** Leaving the reader: tell Kavita how far we got (EPUB "page" = chapter index). */
     fun close() {
-        val pageNum = if (book.finished) spineCount else spine
-        lib.syncProgress(api, book, pageNum)
+        lib.syncProgress(api, book)
         webView?.destroy()
         webView = null
     }
@@ -343,8 +370,11 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
                 onTheme = ctl::changeTheme,
                 onPlainFont = ctl::changeFont,
                 extra = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BigButton("Contents", Modifier.weight(1f)) { showToc = true; menu = false }
+                        if (!ctl.book.saved) {
+                            BigButton("Keep on phone", Modifier.weight(1f)) { ctl.keepOnPhone() }
+                        }
                     }
                     Text(
                         "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% read",
@@ -352,6 +382,19 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
                     )
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        val note = ctl.notice
+        if (note != null) {
+            LaunchedEffect(note) { delay(4000); ctl.notice = null }
+            Text(
+                note, color = Color.White, fontSize = 18.sp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 24.dp, start = 16.dp, end = 16.dp)
+                    .background(Color(0xE62E4A3B))
+                    .padding(14.dp),
             )
         }
 

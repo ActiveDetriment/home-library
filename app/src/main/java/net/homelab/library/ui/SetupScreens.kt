@@ -157,7 +157,7 @@ fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSigned
     val version = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
     }
-    val count = lib.books.value.size
+    val count = lib.books.value.count { it.saved }
     val usedMb = remember(count) { lib.booksDir.listFiles()?.sumOf { it.length() }?.div(1_000_000) ?: 0L }
 
     Scaffold(

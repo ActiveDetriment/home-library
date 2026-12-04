@@ -4,9 +4,24 @@ A simple Android reader for the ebooks on my Kavita server (LAN / Tailscale only
 Big text, big buttons, no ads. Made for someone who finds normal reader apps cluttered.
 
 ## What it does
+Bottom tabs:
 - **My Books**: books saved on the phone, newest-read first, with % read. Works offline.
-- **Find Books**: browse or search the Kavita ebook libraries (EPUB and PDF only), tap a
-  book, then **Download to phone**.
+- **Find**: search, sort (A–Z / Newest / My top rated), filter by library, browse Genres and
+  Collections. EPUB and PDF only.
+- **Favorites**: Kavita's "Want to Read" list (same list as the website).
+- **History**: everything you've started, most recent first, from Kavita (so it includes
+  reading done on the website). Offline it shows books opened on this phone.
+
+Book page: cover, author (tap for their other books), your star rating (tap to rate) plus
+the average from other users, Favorites button, % read, year, reading time, word count, age
+rating, genres (tap to browse), description, "More in this series", "More by this author".
+**Read now** reads online (a temporary copy, kept for the last 5 books); **Download to
+phone** keeps it in My Books. An online book can be kept from inside the reader.
+
+Sync: reading position goes to Kavita whenever the chapter changes and when you leave the
+reader. If you're offline it's queued and sent the next time the app opens. When you open a
+book, if Kavita has a newer position (from the website or another device) the reader jumps to
+it and says so.
 - **Reader**: tap the right side of the page to go forward, the left side to go back, the
   middle for the menu (text size, Day/Sepia/Night, plain font, contents). Swiping also works.
   It remembers your place, and when you leave the reader it sends your progress back to

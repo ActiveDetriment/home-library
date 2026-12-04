@@ -76,3 +76,64 @@ class ParseTest {
         assertEquals("https://x.ts.net", KavitaApi.normalizeUrl("https://x.ts.net"))
     }
 }
+
+class ParseV2Test {
+
+    @Test
+    fun detailWithPeopleGenresAndFacts() {
+        val d = Parse.detail(
+            """{"summary":"Hi","writers":[{"id":3,"name":"Eric Nylund"}],"genres":[{"id":9,"title":"Sci-Fi"}],
+               "tags":[{"id":1,"title":"Halo"}],"publishers":[{"id":4,"name":"Tor"}],"releaseYear":2001,
+               "language":"en","ageRating":8}""",
+        )
+        assertEquals(listOf(net.homelab.library.data.Person(3, "Eric Nylund")), d.writers)
+        assertEquals("Sci-Fi", d.genres[0].title)
+        assertEquals(listOf("Tor"), d.publishers)
+        assertEquals(2001, d.releaseYear)
+        assertEquals("Teen", net.homelab.library.data.AgeRatings.label(d.ageRating))
+    }
+
+    @Test
+    fun seriesInfoAndPercent() {
+        val i = Parse.seriesInfo("""{"pages":200,"pagesRead":50,"userRating":4.5,"hasUserRated":true,"avgHoursToRead":7.2,"wordCount":90000}""")
+        assertEquals(25, i.percentRead)
+        assertEquals(4.5f, i.userRating, 0.001f)
+        assertTrue(i.hasUserRated)
+    }
+
+    @Test
+    fun relatedIsDeduplicatedAcrossKinds() {
+        val r = Parse.related("""{"sourceSeriesId":1,"prequels":[{"id":2,"name":"A","format":3}],
+            "sequels":[{"id":3,"name":"B","format":3},{"id":2,"name":"A","format":3}],"others":null}""")
+        assertEquals(listOf(2, 3), r.map { it.id })
+    }
+
+    @Test
+    fun progressTimestamps() {
+        val withZ = Parse.progress("""{"pageNum":7,"lastModifiedUtc":"2026-12-04T14:03:05.1234567Z"}""")!!
+        assertEquals(7, withZ.pageNum)
+        assertEquals(java.time.Instant.parse("2026-12-04T14:03:05.1234567Z").toEpochMilli(), withZ.modifiedAt)
+        val noZ = Parse.progress("""{"pageNum":1,"lastModifiedUtc":"2026-12-04T14:03:05"}""")!!
+        assertEquals(java.time.Instant.parse("2026-12-04T14:03:05Z").toEpochMilli(), noZ.modifiedAt)
+        assertEquals(0L, Parse.progress("""{"pageNum":0,"lastModifiedUtc":"0001-01-01T00:00:00"}""")!!.modifiedAt)
+    }
+
+    @Test
+    fun averageScoreIsOutOf100() {
+        assertEquals(84, Parse.averageScore("""{"averageScore":84,"provider":0}"""))
+    }
+
+    @Test
+    fun queryBuildsKavitaFilter() {
+        val f = net.homelab.library.data.SeriesQuery(
+            text = "halo", libraryIds = listOf(1, 4), writerId = 3, onlyStarted = true,
+            sort = net.homelab.library.data.SeriesQuery.Sort.LastRead,
+        ).toFilterJson()
+        val st = f.getJSONArray("statements")
+        val fields = (0 until st.length()).map { st.getJSONObject(it).getInt("field") }
+        assertEquals(listOf(21, 1, 19, 17, 20), fields)
+        assertEquals("1,4", st.getJSONObject(2).getString("value"))
+        assertEquals(7, f.getJSONObject("sortOptions").getInt("sortField"))
+        assertFalse(f.getJSONObject("sortOptions").getBoolean("isAscending"))
+    }
+}

@@ -30,6 +30,11 @@ class KavitaApi(private val prefs: Prefs) {
             .readTimeout(60, TimeUnit.SECONDS)
             .build()
 
+        private val quickClient: OkHttpClient = client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
         private val JSON = "application/json; charset=utf-8".toMediaType()
 
         fun normalizeUrl(raw: String): String {
@@ -129,25 +134,54 @@ class KavitaApi(private val prefs: Prefs) {
         Parse.libraries(getText("/api/Library/libraries"))
     }
 
-    /** Ebook series (EPUB/PDF only), A-Z. [page] starts at 1. */
-    suspend fun series(page: Int, pageSize: Int, query: String?, libraryIds: List<Int>?): List<SeriesItem> =
-        withContext(Dispatchers.IO) {
-            val statements = JSONArray()
-            statements.put(statement(21, 5, "${KFormat.EPUB},${KFormat.PDF}")) // Formats contains epub,pdf
-            if (!query.isNullOrBlank()) statements.put(statement(1, 7, query.trim())) // SeriesName matches
-            if (!libraryIds.isNullOrEmpty()) statements.put(statement(19, 0, libraryIds.joinToString(","))) // Libraries in
-            val filter = JSONObject()
-                .put("id", 0)
-                .put("name", "")
-                .put("statements", statements)
-                .put("combination", 1) // AND
-                .put("sortOptions", JSONObject().put("sortField", 1).put("isAscending", true))
-                .put("limitTo", 0)
-            Parse.series(postText("/api/Series/all-v2?PageNumber=$page&PageSize=$pageSize", filter.toString()))
-        }
+    /** Ebook series (EPUB/PDF only) matching [q]. [page] starts at 1. */
+    suspend fun series(page: Int, pageSize: Int, q: SeriesQuery): List<SeriesItem> = withContext(Dispatchers.IO) {
+        Parse.series(postText("/api/Series/all-v2?PageNumber=$page&PageSize=$pageSize", q.toFilterJson().toString()))
+    }
 
-    private fun statement(field: Int, comparison: Int, value: String) =
-        JSONObject().put("field", field).put("comparison", comparison).put("value", value)
+    /** Kavita's "Want to Read" list, shown in the app as Favorites. */
+    suspend fun favorites(page: Int, pageSize: Int): List<SeriesItem> = withContext(Dispatchers.IO) {
+        Parse.series(postText("/api/want-to-read/v2?PageNumber=$page&PageSize=$pageSize", SeriesQuery().toFilterJson().toString()))
+    }
+
+    suspend fun isFavorite(seriesId: Int): Boolean = withContext(Dispatchers.IO) {
+        getText("/api/want-to-read?seriesId=$seriesId").trim().equals("true", true)
+    }
+
+    suspend fun setFavorite(seriesId: Int, on: Boolean) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("seriesIds", JSONArray().put(seriesId)).toString()
+        postText(if (on) "/api/want-to-read/add-series" else "/api/want-to-read/remove-series", body)
+        Unit
+    }
+
+    suspend fun seriesInfo(seriesId: Int): SeriesInfo = withContext(Dispatchers.IO) {
+        Parse.seriesInfo(getText("/api/Series/$seriesId"))
+    }
+
+    /** Average of everyone else's star ratings, 0..5 (0 = nobody else has rated it). */
+    suspend fun averageRating(seriesId: Int): Float = withContext(Dispatchers.IO) {
+        Parse.averageScore(getText("/api/Rating/overall-series?seriesId=$seriesId")) / 20f
+    }
+
+    suspend fun rate(seriesId: Int, stars: Float) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("seriesId", seriesId).put("chapterId", JSONObject.NULL).put("userRating", stars.toDouble()).toString()
+        postText("/api/Rating/series", body)
+        Unit
+    }
+
+    suspend fun related(seriesId: Int): List<SeriesItem> = withContext(Dispatchers.IO) {
+        Parse.related(getText("/api/Series/all-related?seriesId=$seriesId"))
+            .filter { it.format == KFormat.EPUB || it.format == KFormat.PDF }
+    }
+
+    suspend fun collections(): List<KCollection> = withContext(Dispatchers.IO) {
+        Parse.collections(getText("/api/Collection"))
+    }
+
+    suspend fun genres(libraryIds: List<Int>): List<Tag> = withContext(Dispatchers.IO) {
+        val q = if (libraryIds.isEmpty()) "" else "?libraryIds=" + libraryIds.joinToString(",")
+        Parse.genres(getText("/api/Metadata/genres$q"))
+    }
 
     suspend fun books(seriesId: Int, seriesName: String): List<BookEntry> = withContext(Dispatchers.IO) {
         Parse.books(getText("/api/Series/volumes?seriesId=$seriesId"), seriesId, seriesName)
@@ -218,6 +252,19 @@ class KavitaApi(private val prefs: Prefs) {
 
     fun getProgress(chapterId: Int): Int? = try {
         Parse.progressPage(getText("/api/Reader/get-progress?chapterId=$chapterId"))
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Kavita's position for a chapter, or null if the server can't be reached quickly.
+     * Uses short timeouts so opening a book while offline isn't held up.
+     */
+    fun serverProgress(chapterId: Int): ServerProgress? = try {
+        val req = Request.Builder().url("$base/api/Reader/get-progress?chapterId=$chapterId").auth().build()
+        quickClient.newCall(req).execute().use {
+            if (it.isSuccessful) Parse.progress(it.body?.string() ?: "") else null
+        }
     } catch (e: Exception) {
         null
     }
