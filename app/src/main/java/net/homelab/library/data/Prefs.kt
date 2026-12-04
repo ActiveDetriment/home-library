@@ -54,7 +54,16 @@ class Prefs private constructor(context: Context) {
     var tapMode by str("tapMode", "zones")
     /** Reader brightness 0.05..1, or -1 to follow the phone. */
     var brightness by float("brightness", -1f)
-    var ttsRate by float("ttsRate", 1.0f)
+    /** "pages" = turn pages like a book; "scroll" = scroll up and down like a web page. */
+    var pageMode by str("pageMode", "pages")
+    /** Big Back / Menu / Next buttons along the bottom of the reader. */
+    var pageButtons by bool("pageButtons", true)
+    /** Swiping sideways turns pages (pages mode). */
+    var swipe by bool("swipe", true)
+
+    // ---- help
+    var tourSeen by bool("tourSeen", false)
+    var readerTipSeen by bool("readerTipSeen", false)
 
     // ---- books
     /** "ask", "keep" or "remove" when a book is finished. */

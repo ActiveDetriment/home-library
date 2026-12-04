@@ -5,8 +5,6 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.speech.tts.TextToSpeech
-import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
@@ -33,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,13 +58,11 @@ import net.homelab.library.data.DownloadedBook
 import net.homelab.library.data.KavitaApi
 import net.homelab.library.data.LocalLibrary
 import net.homelab.library.data.Prefs
-import org.json.JSONArray
 import org.json.JSONObject
-import org.json.JSONTokener
 
 /**
  * Holds the reader's state and drives the WebView. The WebView shows one EPUB chapter
- * (spine item) at a time; reader.js splits it into pages.
+ * (spine item) at a time; reader.js lays it out as pages or as one scrolling page.
  */
 class EpubController(
     private val context: Context,
@@ -91,8 +88,16 @@ class EpubController(
     var endReached by mutableStateOf(false)
     /** Shown briefly at the top of the page. */
     var notice by mutableStateOf<String?>(null)
-    var speaking by mutableStateOf(false)
+
+    // Scroll mode position
+    var scrollFraction by mutableFloatStateOf(0f)
         private set
+    var atTop by mutableStateOf(true)
+        private set
+    var atEnd by mutableStateOf(false)
+        private set
+    /** Set by the screen: called when the middle of the page is tapped in scroll mode. */
+    var onMiddleTap: () -> Unit = {}
 
     private var webView: WebView? = null
     private var pendingPos = 0f
@@ -102,9 +107,11 @@ class EpubController(
     private val main = Handler(Looper.getMainLooper())
     private val readerJs: String by lazy { context.assets.open("reader.js").bufferedReader().use { it.readText() } }
 
+    val scrollMode: Boolean get() = prefs.pageMode == "scroll"
     val spineCount: Int get() = epub?.spine?.size ?: 1
-    val fraction: Float get() = if (count <= 1) 0f else page.toFloat() / count
-    val bookPercent: Int get() = (((spine + (page + 1f) / count) / spineCount) * 100).toInt().coerceIn(0, 100)
+    val fraction: Float get() = if (scrollMode) scrollFraction else if (count <= 1) 0f else page.toFloat() / count
+    private val chapterDone: Float get() = if (scrollMode) scrollFraction else (page + 1f) / count
+    val bookPercent: Int get() = (((spine + chapterDone) / spineCount) * 100).toInt().coerceIn(0, 100)
 
     suspend fun openBook() {
         if (epub != null) return
@@ -140,7 +147,8 @@ class EpubController(
             .put("bg", c.bgCss).put("fg", c.fgCss).put("link", c.linkCss)
             .put("font", prefs.readerFont)
             .put("justify", prefs.justify)
-            .put("mh", prefs.margin).put("mt", 26).put("mb", 40)
+            .put("scroll", scrollMode)
+            .put("mh", prefs.margin).put("mt", 26).put("mb", if (prefs.pageButtons) 16 else 40)
             .put("lh", prefs.lineSpacing.toDouble())
             .toString()
     }
@@ -154,6 +162,8 @@ class EpubController(
         htmlMode = html
         ready = false
         endReached = false
+        atTop = true
+        atEnd = false
         val prefix = if (html) "bookhtml" else "book"
         val path = e.spine[i].split('/').joinToString("/") { Uri.encode(it) }
         wv.loadUrl("https://appassets.androidplatform.net/$prefix/$path")
@@ -165,18 +175,20 @@ class EpubController(
 
     fun next() = webView?.evaluateJavascript("window.HL && HL.next();", null)
     fun prev() = webView?.evaluateJavascript("window.HL && HL.prev();", null)
+    fun nextChapter() { if (spine < spineCount - 1) load(spine + 1, 0f) else reachedEnd() }
+    fun prevChapter() { if (spine > 0) load(spine - 1, 0f) }
 
     fun goTo(item: TocItem) = load(item.spineIndex, 0f)
 
     fun goTo(b: Bookmark) {
         if (b.spine == spine && ready) {
-            webView?.evaluateJavascript("window.HL && HL.toPage(Math.round(${b.fraction} * HL.count));", null)
+            webView?.evaluateJavascript("window.HL && HL.toFraction(${b.fraction});", null)
         } else {
             load(b.spine, b.fraction)
         }
     }
 
-    /** Re-applies text size, font, colours etc. after a setting changes. */
+    /** Re-applies text size, font, colours, page mode etc. after a setting changes. */
     fun relayout() {
         if (!ready) return
         webView?.settings?.textZoom = prefs.textZoom
@@ -191,7 +203,8 @@ class EpubController(
     }
 
     fun addBookmark() {
-        val label = "${chapterTitle()} · page ${page + 1} ($bookPercent%)"
+        val where = if (scrollMode) "${(scrollFraction * 100).toInt()}% through" else "page ${page + 1}"
+        val label = "${chapterTitle()} · $where ($bookPercent% of book)"
         val b = Bookmark(spine, fraction, label, System.currentTimeMillis())
         book = book.copy(bookmarks = book.bookmarks.filterNot { it.spine == b.spine && it.fraction == b.fraction } + b)
         lib.update(book)
@@ -204,7 +217,7 @@ class EpubController(
     }
 
     private fun savePosition() {
-        val progress = ((spine + (page + 1f) / count) / spineCount).coerceIn(0f, 1f)
+        val progress = ((spine + chapterDone) / spineCount).coerceIn(0f, 1f)
         book = book.copy(
             spine = spine, fraction = fraction, progress = progress,
             lastOpened = System.currentTimeMillis(), totalPages = spineCount,
@@ -224,7 +237,6 @@ class EpubController(
     }
 
     private fun reachedEnd() {
-        stopSpeaking()
         endReached = true
         book = book.copy(finished = true, progress = 1f, totalPages = spineCount, lastOpened = System.currentTimeMillis())
         lib.update(book)
@@ -233,125 +245,9 @@ class EpubController(
 
     fun removeFromPhone() = lib.remove(book)
 
-    // ------------------------------------------------------------ read aloud
-
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
-    private var speech: List<Pair<String, Int>> = emptyList()
-    private var continueSpeechOnReady = false
-
-    fun startSpeaking() {
-        speaking = true
-        val t = tts
-        if (t != null && ttsReady) {
-            speakChapter()
-            return
-        }
-        if (t != null) return // still starting up
-        tts = TextToSpeech(context) { status ->
-            main.post {
-                if (status == TextToSpeech.SUCCESS) {
-                    ttsReady = true
-                    tts?.setOnUtteranceProgressListener(listener)
-                    if (speaking) speakChapter()
-                } else {
-                    speaking = false
-                    notice = "Read aloud isn't available. Check the phone's text-to-speech settings."
-                }
-            }
-        }
-    }
-
-    fun stopSpeaking() {
-        speaking = false
-        continueSpeechOnReady = false
-        tts?.stop()
-        webView?.evaluateJavascript("window.HL && HL.stopSpeaking();", null)
-    }
-
-    fun setSpeechRate(rate: Float) {
-        prefs.ttsRate = rate.coerceIn(0.5f, 2.0f)
-        tts?.setSpeechRate(prefs.ttsRate)
-        if (speaking) speakChapter()
-    }
-
-    private fun speakChapter() {
-        val wv = webView ?: return
-        wv.evaluateJavascript("window.HL ? HL.speechText() : '[]'") { raw ->
-            val items = try {
-                val text = JSONTokener(raw).nextValue() as? String ?: "[]"
-                val arr = JSONArray(text)
-                List(arr.length()) { i -> arr.getJSONObject(i).let { it.getString("t") to it.getInt("p") } }
-            } catch (e: Exception) {
-                emptyList()
-            }
-            speech = items
-            val t = tts ?: return@evaluateJavascript
-            t.stop()
-            t.setSpeechRate(prefs.ttsRate)
-            if (items.isEmpty()) {
-                onSpeechChapterDone()
-                return@evaluateJavascript
-            }
-            val max = (TextToSpeech.getMaxSpeechInputLength() - 100).coerceAtLeast(500)
-            items.forEachIndexed { i, (text, _) ->
-                chunks(text, max).forEachIndexed { k, part ->
-                    t.speak(part, TextToSpeech.QUEUE_ADD, null, "$i:$k")
-                }
-            }
-            t.speak(" ", TextToSpeech.QUEUE_ADD, null, "end")
-        }
-    }
-
-    private fun chunks(text: String, max: Int): List<String> {
-        if (text.length <= max) return listOf(text)
-        val out = mutableListOf<String>()
-        var rest = text
-        while (rest.length > max) {
-            val cut = rest.lastIndexOf(". ", max).takeIf { it > max / 2 }?.plus(1) ?: max
-            out += rest.substring(0, cut)
-            rest = rest.substring(cut).trimStart()
-        }
-        if (rest.isNotBlank()) out += rest
-        return out
-    }
-
-    private fun onSpeechChapterDone() {
-        if (!speaking) return
-        if (spine < spineCount - 1) {
-            continueSpeechOnReady = true
-            load(spine + 1, 0f)
-        } else {
-            speaking = false
-            reachedEnd()
-        }
-    }
-
-    private val listener = object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) {
-            val idx = utteranceId?.substringBefore(':')?.toIntOrNull() ?: return
-            main.post {
-                val p = speech.getOrNull(idx)?.second ?: return@post
-                webView?.evaluateJavascript("window.HL && HL.speak($idx, $p);", null)
-            }
-        }
-
-        override fun onDone(utteranceId: String?) {
-            if (utteranceId == "end") main.post { onSpeechChapterDone() }
-        }
-
-        @Deprecated("Deprecated in Java")
-        override fun onError(utteranceId: String?) {}
-    }
-
-    // ------------------------------------------------------------ lifecycle
-
     /** Leaving the reader: tell Kavita how far we got and tidy up. */
     fun close() {
         lib.syncProgress(api, book)
-        tts?.stop()
-        tts?.shutdown()
-        tts = null
         webView?.destroy()
         webView = null
     }
@@ -360,16 +256,21 @@ class EpubController(
         @JavascriptInterface
         fun onReady(p: Int, c: Int) = main.post {
             page = p; count = c.coerceAtLeast(1); ready = true; savePosition()
-            if (continueSpeechOnReady && speaking) {
-                continueSpeechOnReady = false
-                speakChapter()
-            }
         }
 
         @JavascriptInterface
         fun onPage(p: Int, c: Int) = main.post {
             page = p; count = c.coerceAtLeast(1); savePosition()
         }
+
+        @JavascriptInterface
+        fun onScroll(f: Float, top: Boolean, end: Boolean) = main.post {
+            scrollFraction = f.coerceIn(0f, 1f); atTop = top; atEnd = end
+            if (ready) savePosition()
+        }
+
+        @JavascriptInterface
+        fun onTap(x: Float, y: Float) = main.post { onMiddleTap() }
 
         @JavascriptInterface
         fun onEdge(dir: Int) = main.post {
@@ -413,7 +314,7 @@ class EpubController(
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? =
                 request?.url?.let { loader.shouldInterceptRequest(it) }
 
-            // Links inside the book are ignored; taps are handled by the overlay instead.
+            // Links inside the book are ignored.
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
 
             override fun onPageFinished(view: WebView?, url: String?) = this@EpubController.onPageFinished()
@@ -431,6 +332,8 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
     var menu by remember { mutableStateOf(false) }
     var contents by remember { mutableStateOf<Boolean?>(null) } // null = closed, true = bookmarks tab
     var removeAfterClose by remember { mutableStateOf(false) }
+    var showTip by remember { mutableStateOf(!prefs.readerTipSeen) }
+    ctl.onMiddleTap = { menu = !menu }
 
     LaunchedEffect(ctl) { ctl.openBook() }
     DisposableEffect(ctl) {
@@ -443,6 +346,7 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
     if (prefs.volumeKeys) VolumeKeyPaging { forward -> if (forward) ctl.next() else ctl.prev() }
     BackHandler {
         when {
+            showTip -> { showTip = false; prefs.readerTipSeen = true }
             contents != null -> contents = null
             menu -> menu = false
             else -> onClose()
@@ -450,161 +354,171 @@ fun EpubReaderScreen(book: DownloadedBook, api: KavitaApi, prefs: Prefs, lib: Lo
     }
 
     val colors = readerColors(prefs.theme)
-    Box(Modifier.fillMaxSize().background(colors.bg)) {
-        AndroidView(
-            factory = { ctx -> ctl.createWebView(ctx) },
-            modifier = Modifier
-                .fillMaxSize()
-                .alpha(if (ctl.ready) 1f else 0f)
-                .onSizeChanged { ctl.onResized() },
-        )
-
-        if (ctl.ready) {
-            Text(
-                "Page ${ctl.page + 1} of ${ctl.count}  ·  ${ctl.bookPercent}% of book",
-                color = colors.fg.copy(alpha = 0.55f), fontSize = 13.sp,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
-            )
-        }
-
-        // Touch layer: left third = back (or forward, if set), right third = forward, middle = menu.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(ctl) {
-                    detectTapGestures(onTap = { o ->
-                        val w = size.width
-                        when {
-                            menu -> menu = false
-                            o.x < w * 0.3f -> if (prefs.tapMode == "forward") ctl.next() else ctl.prev()
-                            o.x > w * 0.7f -> ctl.next()
-                            else -> menu = true
-                        }
-                        Unit
-                    })
-                }
-                .pointerInput(ctl) {
-                    var total = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { total = 0f },
-                        onDragEnd = {
-                            if (total < -80f) ctl.next() else if (total > 80f) ctl.prev()
-                        },
-                    ) { change, dx ->
-                        total += dx
-                        change.consume()
-                    }
-                },
-        )
-
-        val err = ctl.error
-        if (err != null) {
-            Column(
-                Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(err, color = colors.fg, fontSize = 20.sp, textAlign = TextAlign.Center)
-                Button(onClick = onClose) { Text("Go back", fontSize = 20.sp) }
-            }
-        } else if (!ctl.ready) {
-            CircularProgressIndicator(Modifier.align(Alignment.Center))
-        }
-
-        if (ctl.speaking && !menu) {
-            SpeechBar(
-                rate = prefs.ttsRate,
-                onSlower = { ctl.setSpeechRate(prefs.ttsRate - 0.15f) },
-                onFaster = { ctl.setSpeechRate(prefs.ttsRate + 0.15f) },
-                onStop = { ctl.stopSpeaking() },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-
-        if (menu) {
-            ReaderTopBar(ctl.book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
-            ReaderSettingsPanel(
-                prefs = prefs,
-                epub = true,
-                onChanged = { ctl.relayout() },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                Text(
-                    "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% read",
-                    color = Color.White, fontSize = 17.sp,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BigButton("Contents", Modifier.weight(1f)) { contents = false; menu = false }
-                    BigButton("Bookmarks", Modifier.weight(1f)) { contents = true; menu = false }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BigButton("Bookmark this page", Modifier.weight(1f)) { ctl.addBookmark(); menu = false }
-                    BigButton(if (ctl.speaking) "Stop reading" else "Read aloud", Modifier.weight(1f)) {
-                        if (ctl.speaking) ctl.stopSpeaking() else ctl.startSpeaking()
-                        menu = false
-                    }
-                }
-                if (!ctl.book.saved) {
-                    BigButton("Keep this book on the phone", Modifier.fillMaxWidth()) { ctl.keepOnPhone() }
-                }
-            }
-        }
-
-        val note = ctl.notice
-        if (note != null) {
-            LaunchedEffect(note) { delay(3500); ctl.notice = null }
-            Text(
-                note, color = Color.White, fontSize = 18.sp,
+    val scroll = ctl.scrollMode
+    Column(Modifier.fillMaxSize().background(colors.bg)) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                factory = { ctx -> ctl.createWebView(ctx) },
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 24.dp, start = 16.dp, end = 16.dp)
-                    .background(Color(0xE62E4A3B))
-                    .padding(14.dp),
+                    .fillMaxSize()
+                    .alpha(if (ctl.ready) 1f else 0f)
+                    .onSizeChanged { ctl.onResized() },
             )
+
+            if (ctl.ready && !prefs.pageButtons) {
+                Text(
+                    if (scroll) "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% of book"
+                    else "Page ${ctl.page + 1} of ${ctl.count}  ·  ${ctl.bookPercent}% of book",
+                    color = colors.fg.copy(alpha = 0.55f), fontSize = 13.sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp),
+                )
+            }
+
+            // Pages mode: a touch layer over the page. Left third = back (or forward, if set),
+            // right third = forward, middle = menu. In scroll mode the page itself takes touches
+            // (so it can scroll) and reports taps through reader.js instead.
+            if (!scroll) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(ctl) {
+                            detectTapGestures(onTap = { o ->
+                                val w = size.width
+                                when {
+                                    menu -> menu = false
+                                    o.x < w * 0.3f -> if (prefs.tapMode == "forward") ctl.next() else ctl.prev()
+                                    o.x > w * 0.7f -> ctl.next()
+                                    else -> menu = true
+                                }
+                                Unit
+                            })
+                        }
+                        .pointerInput(ctl, prefs.swipe) {
+                            if (!prefs.swipe) return@pointerInput
+                            var total = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { total = 0f },
+                                onDragEnd = {
+                                    if (total < -80f) ctl.next() else if (total > 80f) ctl.prev()
+                                },
+                            ) { change, dx ->
+                                total += dx
+                                change.consume()
+                            }
+                        },
+                )
+            }
+
+            // Scroll mode: clear buttons to move between chapters at the very top / bottom.
+            if (scroll && ctl.ready && !menu) {
+                if (ctl.atEnd) {
+                    BigButton(
+                        if (ctl.spine < ctl.spineCount - 1) "Next chapter  ▶" else "Finish the book",
+                        Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                    ) { ctl.nextChapter() }
+                } else if (ctl.atTop && ctl.spine > 0) {
+                    BigButton("◀  Previous chapter", Modifier.align(Alignment.TopCenter).padding(12.dp)) { ctl.prevChapter() }
+                }
+            }
+
+            val err = ctl.error
+            if (err != null) {
+                Column(
+                    Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Text(err, color = colors.fg, fontSize = 20.sp, textAlign = TextAlign.Center)
+                    Button(onClick = onClose) { Text("Go back", fontSize = 20.sp) }
+                }
+            } else if (!ctl.ready) {
+                CircularProgressIndicator(Modifier.align(Alignment.Center))
+            }
+
+            if (menu) {
+                ReaderTopBar(ctl.book.title, onBack = onClose, modifier = Modifier.align(Alignment.TopCenter))
+                ReaderSettingsPanel(
+                    prefs = prefs,
+                    epub = true,
+                    onChanged = { ctl.relayout() },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    Text(
+                        "Chapter ${ctl.spine + 1} of ${ctl.spineCount}  ·  ${ctl.bookPercent}% read",
+                        color = Color.White, fontSize = 17.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BigButton("Contents", Modifier.weight(1f)) { contents = false; menu = false }
+                        BigButton("Bookmarks", Modifier.weight(1f)) { contents = true; menu = false }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        BigButton("Bookmark this page", Modifier.weight(1f)) { ctl.addBookmark(); menu = false }
+                        BigButton("How to use", Modifier.weight(1f)) { showTip = true; menu = false }
+                    }
+                    if (!ctl.book.saved) {
+                        BigButton("Keep this book on the phone", Modifier.fillMaxWidth()) { ctl.keepOnPhone() }
+                    }
+                }
+            }
+
+            val note = ctl.notice
+            if (note != null) {
+                LaunchedEffect(note) { delay(3500); ctl.notice = null }
+                Text(
+                    note, color = Color.White, fontSize = 18.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 24.dp, start = 16.dp, end = 16.dp)
+                        .background(Color(0xE62E4A3B))
+                        .padding(14.dp),
+                )
+            }
         }
 
-        val c = contents
-        if (c != null) {
-            ContentsOverlay(
-                toc = ctl.epub?.toc ?: emptyList(),
-                currentSpine = ctl.spine,
-                bookmarks = ctl.book.bookmarks,
-                startOnBookmarks = c,
-                onPickToc = { contents = null; ctl.goTo(it) },
-                onPickBookmark = { contents = null; ctl.goTo(it) },
-                onDeleteBookmark = { ctl.deleteBookmark(it) },
-                onClose = { contents = null },
-            )
-        }
-
-        if (ctl.endReached) {
-            FinishedDialog(
-                title = ctl.book.title,
-                canRemove = ctl.book.saved,
-                action = prefs.finishAction,
-                onRemove = { ctl.endReached = false; removeAfterClose = true; onClose() },
-                onBack = { ctl.endReached = false; onClose() },
-                onStay = { ctl.endReached = false },
+        if (prefs.pageButtons) {
+            PageButtonsBar(
+                status = if (!ctl.ready) "" else if (scroll) "Chapter ${ctl.spine + 1} of ${ctl.spineCount} · ${ctl.bookPercent}%"
+                else "Page ${ctl.page + 1} of ${ctl.count} · ${ctl.bookPercent}%",
+                scroll = scroll,
+                onBack = { ctl.prev() },
+                onMenu = { menu = !menu },
+                onNext = { ctl.next() },
             )
         }
     }
-}
 
-/** Big, simple controls while the book is being read aloud. */
-@Composable
-fun SpeechBar(rate: Float, onSlower: () -> Unit, onFaster: () -> Unit, onStop: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(Color(0xF02E4A3B))
-            .padding(10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BigButton("Stop", Modifier.weight(1f)) { onStop() }
-        BigButton("Slower", Modifier.weight(1f)) { onSlower() }
-        Text("${"%.1f".format(rate)}×", color = Color.White, fontSize = 18.sp)
-        BigButton("Faster", Modifier.weight(1f)) { onFaster() }
+    val c = contents
+    if (c != null) {
+        ContentsOverlay(
+            toc = ctl.epub?.toc ?: emptyList(),
+            currentSpine = ctl.spine,
+            bookmarks = ctl.book.bookmarks,
+            startOnBookmarks = c,
+            onPickToc = { contents = null; ctl.goTo(it) },
+            onPickBookmark = { contents = null; ctl.goTo(it) },
+            onDeleteBookmark = { ctl.deleteBookmark(it) },
+            onClose = { contents = null },
+        )
+    }
+
+    if (showTip) {
+        ReaderTip(
+            scroll = scroll,
+            buttons = prefs.pageButtons,
+            leftGoesForward = prefs.tapMode == "forward",
+            onDone = { showTip = false; prefs.readerTipSeen = true },
+        )
+    }
+
+    if (ctl.endReached) {
+        FinishedDialog(
+            title = ctl.book.title,
+            canRemove = ctl.book.saved,
+            action = prefs.finishAction,
+            onRemove = { ctl.endReached = false; removeAfterClose = true; onClose() },
+            onBack = { ctl.endReached = false; onClose() },
+            onStay = { ctl.endReached = false },
+        )
     }
 }
 

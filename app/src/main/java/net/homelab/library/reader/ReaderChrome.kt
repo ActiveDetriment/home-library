@@ -6,8 +6,10 @@ import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -44,9 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,6 +133,7 @@ fun ReaderTopBar(title: String, onBack: () -> Unit, modifier: Modifier = Modifie
         modifier
             .fillMaxWidth()
             .background(barColor)
+            .pointerInput(Unit) { detectTapGestures { } }
             .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -166,6 +171,7 @@ fun ReaderSettingsPanel(
             .fillMaxWidth()
             .heightIn(max = maxH)
             .background(barColor)
+            .pointerInput(Unit) { detectTapGestures { } }
             .verticalScroll(rememberScrollState())
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -189,7 +195,98 @@ fun ReaderSettingsPanel(
             ChoiceRow("Margins", Margins, prefs.margin) { prefs.margin = it; onChanged() }
             ChoiceRow("Align", listOf(false to "Left", true to "Justified"), prefs.justify) { prefs.justify = it; onChanged() }
         }
+        HorizontalDivider(color = Color.White.copy(alpha = 0.4f))
+        ChoiceRow("Pages", listOf("pages" to "Turn pages", "scroll" to "Scroll up/down"), prefs.pageMode) {
+            prefs.pageMode = it; onChanged()
+        }
+        ChoiceRow("Buttons", listOf(true to "Show Back/Next", false to "Hide"), prefs.pageButtons) {
+            prefs.pageButtons = it; onChanged()
+        }
         BrightnessRow(prefs)
+    }
+}
+
+/** Big, always-visible buttons along the bottom, for people who'd rather not tap or swipe the page. */
+@Composable
+fun PageButtonsBar(status: String, scroll: Boolean, onBack: () -> Unit, onMenu: () -> Unit, onNext: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Forest)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (status.isNotBlank()) Text(status, color = Color.White, fontSize = 14.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+            BigButton(if (scroll) "▲  Up" else "◀  Back", Modifier.weight(1f)) { onBack() }
+            BigButton("Menu", Modifier.weight(0.8f)) { onMenu() }
+            BigButton(if (scroll) "Down  ▼" else "Next  ▶", Modifier.weight(1f)) { onNext() }
+        }
+    }
+}
+
+/** First-time guide shown over the page: where to tap, and what the buttons do. */
+@Composable
+fun ReaderTip(scroll: Boolean, buttons: Boolean, leftGoesForward: Boolean, onDone: () -> Unit, pdf: Boolean = false) {
+    val shade = Color(0xE6000000)
+    // pointerInput swallows taps so they don't turn pages underneath the guide.
+    Column(Modifier.fillMaxSize().background(shade).pointerInput(Unit) { detectTapGestures { } }) {
+        Text(
+            "How to read",
+            color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 20.dp, top = 24.dp, end = 20.dp),
+        )
+        if (scroll) {
+            Column(Modifier.weight(1f).padding(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                TipLine("☝", "Slide your finger up the screen to read on, like a web page.")
+                TipLine("⦿", "Tap the middle of the page to open the menu: text size, colours, contents and bookmarks.")
+                if (!pdf) TipLine("▶", "At the end of a chapter a \"Next chapter\" button appears.")
+                if (buttons) TipLine("⬇", "Or use the big Up and Down buttons at the bottom.")
+                if (pdf) TipLine("🔍", "Pinch with two fingers to make a page bigger.")
+            }
+        } else {
+            Row(Modifier.weight(1f).fillMaxWidth()) {
+                TipZone(if (leftGoesForward) "Tap here for the next page" else "Tap here to go back a page", Color(0x553A7BD5), Modifier.weight(0.3f))
+                TipZone("Tap the middle for the menu (text size, colours, contents, bookmarks)", Color(0x55E0A800), Modifier.weight(0.4f))
+                TipZone("Tap here for the next page", Color(0x5536A36A), Modifier.weight(0.3f))
+            }
+            Text(
+                buildString {
+                    append(if (pdf) "Pinch with two fingers to zoom in." else "You can also swipe sideways with your finger.")
+                    if (buttons) append(" Or use the big Back and Next buttons at the bottom.")
+                },
+                color = Color.White, fontSize = 19.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            )
+        }
+        Text(
+            "You can change any of this in the menu or in Settings, and see this guide again from \"How to use\" in the menu.",
+            color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        Button(
+            onClick = onDone,
+            modifier = Modifier.fillMaxWidth().padding(20.dp).heightIn(min = 60.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Forest),
+        ) { Text("Got it, start reading", fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+private fun TipZone(text: String, color: Color, modifier: Modifier) {
+    Box(
+        modifier.fillMaxSize().background(color).padding(8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun TipLine(symbol: String, text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(symbol, color = Color.White, fontSize = 26.sp, modifier = Modifier.width(44.dp))
+        Text(text, color = Color.White, fontSize = 21.sp)
     }
 }
 
@@ -265,7 +362,7 @@ fun ContentsOverlay(
     onClose: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(if (startOnBookmarks || toc.isEmpty()) 1 else 0) }
-    Column(Modifier.fillMaxSize().background(Color.White)) {
+    Column(Modifier.fillMaxSize().background(Color.White).pointerInput(Unit) { detectTapGestures { } }) {
         Row(
             Modifier.fillMaxWidth().background(Forest).padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,

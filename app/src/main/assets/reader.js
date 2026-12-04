@@ -1,11 +1,16 @@
 /*
- * Home Library EPUB pager. Injected into every chapter by EpubReader.kt.
- * Lays the chapter out in screen-sized CSS columns, then "turns pages" by scrolling
- * one screen width at a time. Talks back to Kotlin through window.Android.
+ * Home Library EPUB layout. Injected into every chapter by EpubReader.kt.
+ *
+ * Two modes:
+ *  - pages:  the chapter is laid out in screen-sized CSS columns and pages are "turned"
+ *            by sliding the body sideways one screen width at a time.
+ *  - scroll: the chapter is one long page you scroll up and down, like a web page.
+ *
+ * Talks back to Kotlin through window.Android.
  */
 (function () {
   if (window.HL && window.HL.installed) return;
-  var HL = { installed: true, page: 0, count: 1, W: 0, H: 0 };
+  var HL = { installed: true, page: 0, count: 1, W: 0, H: 0, scroll: false, lastFrac: -1 };
 
   function scroller() { return document.scrollingElement || document.documentElement; }
 
@@ -16,6 +21,7 @@
       st.id = 'hl-style';
       (document.head || document.documentElement).appendChild(st);
     }
+    HL.scroll = !!s.scroll;
     var W = window.innerWidth, H = window.innerHeight;
     HL.W = W; HL.H = H;
     var mh = s.mh, mt = s.mt, mb = s.mb;
@@ -40,16 +46,7 @@
     var align = s.justify
       ? 'p,li,blockquote,dd{text-align:justify !important;-webkit-hyphens:auto;hyphens:auto;}'
       : '';
-    st.textContent = faces +
-      'html{height:' + H + 'px !important;width:' + W + 'px !important;overflow:hidden !important;' +
-        'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
-      'body{box-sizing:content-box !important;height:' + colH + 'px !important;width:auto !important;' +
-        'max-width:none !important;min-width:0 !important;' +
-        'margin:' + mt + 'px ' + mh + 'px ' + mb + 'px ' + mh + 'px !important;padding:0 !important;' +
-        '-webkit-column-width:' + colW + 'px !important;column-width:' + colW + 'px !important;' +
-        '-webkit-column-gap:' + (2 * mh) + 'px !important;column-gap:' + (2 * mh) + 'px !important;' +
-        'column-fill:auto !important;overflow:visible !important;background:transparent !important;' +
-        'color:' + s.fg + ' !important;line-height:' + s.lh + ' !important;' + font + '}' +
+    var common =
       'body *{color:' + s.fg + ' !important;background-color:transparent !important;' +
         'max-width:' + colW + 'px !important;' + font + '}' +
       'p,li,blockquote,dd,dt,div,span{line-height:inherit !important;}' +
@@ -58,9 +55,33 @@
         'object-fit:contain;-webkit-column-break-inside:avoid;break-inside:avoid;}' +
       'img{height:auto !important;}' +
       'pre{white-space:pre-wrap !important;}' +
-      'table{max-width:' + colW + 'px !important;table-layout:auto;}' +
-      '.hl-speaking{background-color:rgba(224,168,0,0.28) !important;}' + align;
+      'table{max-width:' + colW + 'px !important;table-layout:auto;}' + align;
+
+    if (HL.scroll) {
+      st.textContent = faces +
+        'html{width:' + W + 'px !important;overflow-x:hidden !important;overflow-y:auto !important;' +
+          'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
+        'body{box-sizing:border-box !important;width:auto !important;height:auto !important;' +
+          'max-width:none !important;min-width:0 !important;' +
+          'margin:0 !important;padding:' + mt + 'px ' + mh + 'px ' + (mb + 40) + 'px ' + mh + 'px !important;' +
+          '-webkit-column-width:auto !important;column-width:auto !important;columns:auto !important;' +
+          'overflow:visible !important;background:transparent !important;transform:none !important;' +
+          'color:' + s.fg + ' !important;line-height:' + s.lh + ' !important;' + font + '}' + common;
+    } else {
+      st.textContent = faces +
+        'html{height:' + H + 'px !important;width:' + W + 'px !important;overflow:hidden !important;' +
+          'margin:0 !important;padding:0 !important;background:' + s.bg + ' !important;}' +
+        'body{box-sizing:content-box !important;height:' + colH + 'px !important;width:auto !important;' +
+          'max-width:none !important;min-width:0 !important;' +
+          'margin:' + mt + 'px ' + mh + 'px ' + mb + 'px ' + mh + 'px !important;padding:0 !important;' +
+          '-webkit-column-width:' + colW + 'px !important;column-width:' + colW + 'px !important;' +
+          '-webkit-column-gap:' + (2 * mh) + 'px !important;column-gap:' + (2 * mh) + 'px !important;' +
+          'column-fill:auto !important;overflow:visible !important;background:transparent !important;' +
+          'color:' + s.fg + ' !important;line-height:' + s.lh + ' !important;' + font + '}' + common;
+    }
   };
+
+  // ------------------------------------------------------------------ pages mode
 
   HL.measure = function () {
     var W = HL.W || window.innerWidth;
@@ -92,27 +113,92 @@
     document.body.style.transform = 'translateX(' + (-p * HL.W) + 'px)';
   };
 
+  // ------------------------------------------------------------------ scroll mode
+
+  function scrollMax() { return Math.max(0, scroller().scrollHeight - window.innerHeight); }
+
+  function reportScroll(force) {
+    var max = scrollMax();
+    var y = scroller().scrollTop;
+    var frac = max <= 0 ? 0 : Math.min(1, y / max);
+    var atTop = y <= 4;
+    var atEnd = y >= max - 4;
+    if (!force && Math.abs(frac - HL.lastFrac) < 0.004 && !atEnd && !atTop) return;
+    HL.lastFrac = frac;
+    Android.onScroll(frac, atTop, atEnd);
+  }
+
+  var scrollTimer = null;
+  window.addEventListener('scroll', function () {
+    if (!HL.scroll) return;
+    if (scrollTimer) return;
+    scrollTimer = setTimeout(function () { scrollTimer = null; reportScroll(false); }, 150);
+  }, { passive: true });
+
+  /* In scroll mode the WebView gets the touches, so taps are reported from here.
+     Links are ignored. */
+  document.addEventListener('click', function (e) {
+    if (!HL.scroll) return;
+    e.preventDefault();
+    e.stopPropagation();
+    Android.onTap(e.clientX / window.innerWidth, e.clientY / window.innerHeight);
+  }, true);
+
+  function scrollStep(dir) {
+    var se = scroller();
+    var max = scrollMax();
+    var y = se.scrollTop;
+    if (dir > 0 && y >= max - 4) { Android.onEdge(1); return; }
+    if (dir < 0 && y <= 4) { Android.onEdge(-1); return; }
+    se.scrollTop = y + dir * Math.round(window.innerHeight * 0.85);
+    reportScroll(true);
+  }
+
+  // ------------------------------------------------------------------ shared
+
   HL.next = function () {
+    if (HL.scroll) { scrollStep(1); return; }
     if (HL.page < HL.count - 1) { HL.go(HL.page + 1); Android.onPage(HL.page, HL.count); }
     else Android.onEdge(1);
   };
 
   HL.prev = function () {
+    if (HL.scroll) { scrollStep(-1); return; }
     if (HL.page > 0) { HL.go(HL.page - 1); Android.onPage(HL.page, HL.count); }
     else Android.onEdge(-1);
   };
 
+  /* Go to a position: fraction 0..1 through the chapter. */
+  HL.toFraction = function (f) {
+    if (HL.scroll) {
+      scroller().scrollTop = Math.round(f * scrollMax());
+      reportScroll(true);
+    } else {
+      HL.go(Math.round(f * HL.count));
+      Android.onPage(HL.page, HL.count);
+    }
+  };
+
   HL.toPage = function (p) { HL.go(p); Android.onPage(HL.page, HL.count); };
 
-  /* pos: fraction 0..1 through the chapter, or -1 for the last page. */
+  /* pos: fraction 0..1 through the chapter, or -1 for the end. */
   HL.layout = function (s, pos) {
     HL.applyStyle(s);
     requestAnimationFrame(function () {
       requestAnimationFrame(function () {
-        HL.measure();
-        var p = pos < 0 ? HL.count - 1 : Math.round(pos * HL.count);
-        HL.go(p);
-        Android.onReady(HL.page, HL.count);
+        if (HL.scroll) {
+          HL.page = 0; HL.count = 1;
+          document.body.style.transform = 'none';
+          var max = scrollMax();
+          scroller().scrollTop = pos < 0 ? max : Math.round(pos * max);
+          Android.onReady(0, 1);
+          reportScroll(true);
+        } else {
+          HL.measure();
+          var p = pos < 0 ? HL.count - 1 : Math.round(pos * HL.count);
+          HL.go(p);
+          Android.onReady(HL.page, HL.count);
+        }
       });
     });
   };
@@ -129,40 +215,6 @@
     }
     var run = function () { HL.layout(s, pos); };
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(run, run); else run();
-  };
-
-  /* Read aloud: text blocks from the current page to the end of the chapter,
-     each with the page it starts on. */
-  HL.blocks = [];
-  HL.speechText = function () {
-    var sel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,dd,dt,pre,figcaption,td';
-    var nodes = Array.prototype.slice.call(document.body.querySelectorAll(sel));
-    // Skip containers whose text is read through a child block.
-    nodes = nodes.filter(function (n) { return !n.querySelector(sel); });
-    var off = HL.page * HL.W;
-    var out = [];
-    HL.blocks = [];
-    nodes.forEach(function (n) {
-      var t = (n.innerText || n.textContent || '').replace(/\s+/g, ' ').trim();
-      if (!t) return;
-      var r = n.getBoundingClientRect();
-      var p = Math.floor((r.left + off) / HL.W);
-      if (p < HL.page && Math.floor((r.right - 1 + off) / HL.W) < HL.page) return;
-      HL.blocks.push(n);
-      out.push({ t: t, p: Math.max(p, HL.page) });
-    });
-    return JSON.stringify(out);
-  };
-  HL.speak = function (i, page) {
-    var old = document.querySelector('.hl-speaking');
-    if (old) old.classList.remove('hl-speaking');
-    var n = HL.blocks[i];
-    if (n) n.classList.add('hl-speaking');
-    if (page !== HL.page && page >= 0) HL.toPage(page);
-  };
-  HL.stopSpeaking = function () {
-    var old = document.querySelector('.hl-speaking');
-    if (old) old.classList.remove('hl-speaking');
   };
 
   window.HL = HL;

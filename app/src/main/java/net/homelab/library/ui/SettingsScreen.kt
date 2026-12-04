@@ -64,7 +64,7 @@ private fun mb(bytes: Long): String = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSignedOut: () -> Unit) {
+fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSignedOut: () -> Unit, onShowTour: () -> Unit) {
     val context = LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
     var moveTo by remember { mutableStateOf<StorageOption?>(null) }
@@ -127,17 +127,31 @@ fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSigned
             Choices("Margins", Margins, prefs.margin) { prefs.margin = it }
             SwitchRow("Justify text", "Straight right edge, like a printed book.", prefs.justify) { prefs.justify = it }
             SwitchRow("Keep the screen on", "The screen won't switch off while a book is open.", prefs.keepScreenOn) { prefs.keepScreenOn = it }
-            SwitchRow("Volume buttons turn pages", "Volume down = next page, volume up = previous.", prefs.volumeKeys) { prefs.volumeKeys = it }
+
+            HorizontalDivider()
+            // ------------------------------------------------ moving through a book
+            Section("Moving through a book")
+            Choices(
+                "How pages move",
+                listOf("pages" to "Turn pages, like a book", "scroll" to "Scroll up and down, like a web page"),
+                prefs.pageMode,
+            ) { prefs.pageMode = it }
+            SwitchRow(
+                "Big Back and Next buttons",
+                "Always-visible buttons at the bottom of the page. The easiest way to move around.",
+                prefs.pageButtons,
+            ) { prefs.pageButtons = it }
+            SwitchRow("Swipe to turn pages", "Slide a finger sideways to turn the page (page mode only).", prefs.swipe) { prefs.swipe = it }
             Choices(
                 "Tapping the left side of the page",
-                listOf("zones" to "Goes back a page", "forward" to "Also goes forward"),
+                listOf("zones" to "Goes back a page", "forward" to "Goes forward too"),
                 prefs.tapMode,
             ) { prefs.tapMode = it }
-            Choices(
-                "Read-aloud speed",
-                listOf(0.8f to "Slow", 1.0f to "Normal", 1.2f to "Fast"),
-                prefs.ttsRate,
-            ) { prefs.ttsRate = it }
+            Text(
+                "\"Goes forward too\" means a tap anywhere on the sides turns to the next page, so there's nothing to remember.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            SwitchRow("Volume buttons turn pages", "Volume down = next page, volume up = previous.", prefs.volumeKeys) { prefs.volumeKeys = it }
 
             HorizontalDivider()
             // ------------------------------------------------ finishing
@@ -186,6 +200,20 @@ fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSigned
                 },
                 modifier = Modifier.fillMaxWidth().height(56.dp),
             ) { Text("Clear online copies now") }
+
+            HorizontalDivider()
+            // ------------------------------------------------ help
+            Section("Help")
+            OutlinedButton(onClick = onShowTour, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+                Text("Show the welcome guide again")
+            }
+            OutlinedButton(
+                onClick = {
+                    prefs.readerTipSeen = false
+                    Toast.makeText(context, "The reading guide will show next time you open a book.", Toast.LENGTH_LONG).show()
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+            ) { Text("Show the reading guide again") }
 
             HorizontalDivider()
             // ------------------------------------------------ account

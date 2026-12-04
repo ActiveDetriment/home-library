@@ -28,6 +28,7 @@ import net.homelab.library.ui.SeriesListScreen
 import net.homelab.library.ui.SeriesScreen
 import net.homelab.library.ui.SettingsScreen
 import net.homelab.library.ui.SetupScreen
+import net.homelab.library.ui.WelcomeTour
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -100,7 +101,9 @@ fun App() {
 
     when (val screen = stack.last()) {
         Screen.Setup -> SetupScreen(api, prefs, onDone = { reset(Screen.Home) })
-        Screen.Home -> HomeScreen(
+        Screen.Home -> if (!prefs.tourSeen) {
+            WelcomeTour(onDone = { prefs.tourSeen = true })
+        } else HomeScreen(
             api = api,
             lib = lib,
             prefs = prefs,
@@ -115,6 +118,7 @@ fun App() {
             lib = lib,
             onBack = { pop() },
             onSignedOut = { reset(Screen.Setup) },
+            onShowTour = { prefs.tourSeen = false; reset(Screen.Home) },
         )
         is Screen.Series -> SeriesScreen(
             item = screen.item,

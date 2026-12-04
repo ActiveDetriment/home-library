@@ -22,8 +22,11 @@ Sync: reading position goes to Kavita whenever the chapter changes and when you 
 reader. If you're offline it's queued and sent the next time the app opens. When you open a
 book, if Kavita has a newer position (from the website or another device) the reader jumps to
 it and says so.
-- **Reader**: tap the right side of the page to go forward, the left side to go back, the
-  middle for the menu (text size, Day/Sepia/Night, plain font, contents). Swiping also works.
+- **Reader**: two modes, set in Settings or the reader menu: *Turn pages* (tap right =
+  next, left = back, middle = menu, optional swipe) or *Scroll up and down* (like a web page,
+  with Next/Previous chapter buttons). Big Back / Menu / Next buttons at the bottom (on by
+  default). Text size, fonts, colours, spacing, margins, brightness, bookmarks. A first-time
+  guide shows where to tap; a welcome tour runs after first sign-in (both re-showable).
   It remembers your place, and when you leave the reader it sends your progress back to
   Kavita, so the web reader stays in step.
 - PDFs: same tap zones, plus pinch or double-tap to zoom and a page slider.
