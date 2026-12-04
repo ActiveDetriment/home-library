@@ -29,7 +29,12 @@ data class BookEntry(
     val bytes: Long,
     val pages: Int,
     val pagesRead: Int,
-)
+    /** Position in the series ("1", "2", "2.5"), or "" if Kavita has none. */
+    val number: String = "",
+) {
+    val finished: Boolean get() = pages > 0 && pagesRead >= pages
+    val percentRead: Int get() = if (pages <= 0) 0 else ((pagesRead * 100f) / pages).toInt().coerceIn(0, 100)
+}
 
 data class Person(val id: Int, val name: String)
 data class Tag(val id: Int, val title: String)
@@ -153,10 +158,14 @@ object Parse {
      */
     fun books(json: String, seriesId: Int, seriesName: String): List<BookEntry> {
         val vols = JSONArray(json)
-        val out = mutableListOf<BookEntry>()
+        data class Found(val entry: BookEntry, val order: Double)
+        val out = mutableListOf<Found>()
         for (v in 0 until vols.length()) {
             val vol = vols.getJSONObject(v)
             val volName = vol.str("name")
+            // Kavita uses -100000 (or similar) for books with no volume number.
+            val volNum = vol.optDouble("minNumber", Double.NaN).takeIf { !it.isNaN() && it > -1000 && it != 0.0 }
+                ?: volName.toDoubleOrNull()?.takeIf { it > 0 }
             val chapters = vol.optJSONArray("chapters") ?: continue
             for (c in 0 until chapters.length()) {
                 val ch = chapters.getJSONObject(c)
@@ -169,26 +178,36 @@ object Parse {
                     else -> continue
                 }
                 val chapTitle = ch.str("titleName").ifBlank { ch.str("title") }
-                out += BookEntry(
-                    chapterId = ch.optInt("id"),
-                    volumeId = vol.optInt("id"),
-                    seriesId = seriesId,
-                    title = chapTitle.ifBlank { volName },
-                    format = format,
-                    bytes = f.optLong("bytes"),
-                    pages = ch.optInt("pages"),
-                    pagesRead = ch.optInt("pagesRead"),
+                out += Found(
+                    BookEntry(
+                        chapterId = ch.optInt("id"),
+                        volumeId = vol.optInt("id"),
+                        seriesId = seriesId,
+                        title = chapTitle.ifBlank { volName },
+                        format = format,
+                        bytes = f.optLong("bytes"),
+                        pages = ch.optInt("pages"),
+                        pagesRead = ch.optInt("pagesRead"),
+                        number = volNum?.let { formatNumber(it) } ?: "",
+                    ),
+                    volNum ?: Double.MAX_VALUE,
                 )
             }
         }
+        // Series order: by book number, unnumbered ones last.
+        val sorted = out.sortedBy { it.order }.map { it.entry }
         // A single book just uses the series name. Several books keep their own titles,
         // falling back to "Book N" when Kavita has nothing useful (e.g. "-100000").
-        if (out.size == 1) return listOf(out[0].copy(title = seriesName))
-        return out.mapIndexed { i, b ->
+        if (sorted.size == 1) return listOf(sorted[0].copy(title = seriesName))
+        return sorted.mapIndexed { i, b ->
             val bad = b.title.isBlank() || b.title.startsWith("-") || b.title.all { it.isDigit() || it == '.' }
-            b.copy(title = if (bad) "$seriesName – Book ${i + 1}" else b.title)
+            val n = b.number.ifBlank { (i + 1).toString() }
+            b.copy(title = if (bad) "$seriesName – Book $n" else b.title, number = n)
         }
     }
+
+    private fun formatNumber(d: Double): String =
+        if (d == Math.floor(d)) d.toLong().toString() else d.toString()
 
     fun detail(json: String): SeriesDetail {
         val o = JSONObject(json)

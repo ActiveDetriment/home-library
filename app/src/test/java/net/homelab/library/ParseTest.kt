@@ -137,3 +137,20 @@ class ParseV2Test {
         assertFalse(f.getJSONObject("sortOptions").getBoolean("isAscending"))
     }
 }
+
+class SeriesOrderTest {
+    @Test
+    fun booksSortedByNumberWithTitles() {
+        val json = """[
+          {"id":2,"name":"2","minNumber":2,"chapters":[{"id":22,"titleName":"Morning Star","pages":40,"pagesRead":0,"files":[{"format":3}]}]},
+          {"id":1,"name":"1","minNumber":1,"chapters":[{"id":21,"titleName":"Red Rising","pages":30,"pagesRead":30,"files":[{"format":3}]}]},
+          {"id":3,"name":"1.5","minNumber":1.5,"chapters":[{"id":23,"titleName":"Golden Son","pages":35,"pagesRead":10,"files":[{"format":3}]}]}
+        ]"""
+        val b = Parse.books(json, 1, "Red Rising")
+        assertEquals(listOf(21, 23, 22), b.map { it.chapterId })
+        assertEquals(listOf("1", "1.5", "2"), b.map { it.number })
+        assertEquals(listOf("Red Rising", "Golden Son", "Morning Star"), b.map { it.title })
+        assertTrue(b[0].finished)
+        assertEquals(28, b[1].percentRead)
+    }
+}

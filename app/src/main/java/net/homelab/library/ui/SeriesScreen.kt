@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -270,6 +271,31 @@ fun SeriesScreen(
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (list.size > 1) {
+                        val done = list.count { it.finished }
+                        Text("Books in this series (${list.size})", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            if (done == 0) "Listed in reading order." else "You've finished $done of ${list.size}.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        // The book to read next: one in progress, else the first not finished.
+                        val upNext = list.firstOrNull { it.pagesRead > 0 && !it.finished } ?: list.firstOrNull { !it.finished }
+                        if (upNext != null && (done > 0 || upNext.pagesRead > 0)) {
+                            val local = onPhone.firstOrNull { it.chapterId == upNext.chapterId }
+                            Button(
+                                onClick = {
+                                    if (local != null) onRead(local) else {
+                                        lib.clearFailed(upNext.chapterId)
+                                        pendingOpen = upNext.chapterId
+                                        lib.fetch(api, upNext, item.libraryId, detail?.authors?.joinToString(", ").orEmpty(), item.name, forReading = true)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp),
+                            ) {
+                                Text("Continue the series: Book ${upNext.number}", fontSize = 19.sp, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
                     list.forEach { entry ->
                         val local = onPhone.firstOrNull { it.chapterId == entry.chapterId }
                         val author = detail?.authors?.joinToString(", ").orEmpty()
@@ -407,7 +433,18 @@ private fun BookRow(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (showTitle) Text(entry.title, style = MaterialTheme.typography.titleMedium)
+            if (showTitle) {
+                if (entry.number.isNotBlank()) {
+                    Text("Book ${entry.number}", style = MaterialTheme.typography.labelLarge, color = Forest)
+                }
+                Text(entry.title, style = MaterialTheme.typography.titleMedium)
+                val status = when {
+                    entry.finished -> "✓ Finished"
+                    entry.pagesRead > 0 -> "${entry.percentRead}% read"
+                    else -> ""
+                }
+                if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodyMedium, color = Forest)
+            }
             val sizeMb = if (entry.bytes > 0) "%.1f MB".format(entry.bytes / 1_000_000.0) else ""
             Text(
                 listOf(entry.format.uppercase(), sizeMb).filter { it.isNotBlank() }.joinToString("  ·  "),
