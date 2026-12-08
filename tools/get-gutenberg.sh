@@ -36,7 +36,18 @@ mkdir -p "$DEST"
 cd "$DEST"
 
 echo "Fetching Gutenberg's catalog..."
-curl -fsSL -o .pg_catalog.csv https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv
+# Download to a temp file so a failed download never destroys the catalog from last time.
+if curl -fsSL --retry 3 --retry-delay 20 -o .pg_catalog.csv.new https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv; then
+  mv .pg_catalog.csv.new .pg_catalog.csv
+else
+  rm -f .pg_catalog.csv.new
+  if [ -s .pg_catalog.csv ]; then
+    echo "Gutenberg's website didn't answer; using the catalog saved last time."
+  else
+    echo "Couldn't download Gutenberg's catalog and there's no saved copy. Try again later."
+    exit 1
+  fi
+fi
 
 python3 - "$LANG_CODE" "${SMALL:-0}" > .pg_files.txt <<'PY'
 import csv, sys
