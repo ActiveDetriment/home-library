@@ -130,8 +130,29 @@ class Kavita:
                     raise
             time.sleep(2 * (attempt + 1))
 
+    def use_key(self, key):
+        """Kavita 0.8.9+: an API/auth key works for every call, no password needed."""
+        self.headers["x-api-key"] = key
+        try:
+            self.call("GET", "/api/Library/libraries", tries=1)
+        except urllib.error.HTTPError as e:
+            sys.exit(f"Kavita didn't accept that key (HTTP {e.code}). Copy it again from Kavita: "
+                     "your user icon -> Settings -> Account (API / auth key).")
+
     def login(self, user, password):
-        r = self.call("POST", "/api/Account/login", {"username": user, "password": password})
+        try:
+            r = self.call("POST", "/api/Account/login", {"username": user, "password": password}, tries=1)
+        except urllib.error.HTTPError as e:
+            msg = ""
+            try:
+                msg = e.read().decode("utf-8", "replace").strip()[:200]
+            except Exception:
+                pass
+            sys.exit(
+                f"Kavita refused the sign-in (HTTP {e.code}): {msg or 'no reason given'}\n"
+                "Check the username (it must match Kavita exactly, including capitals) and password.\n"
+                "Or skip the password: run with --key YOUR_KAVITA_API_KEY instead of --user."
+            )
         if "Admin" not in (r.get("roles") or []):
             sys.exit("That Kavita account isn't an admin; metadata can only be edited by an admin.")
         self.headers["Authorization"] = "Bearer " + r["token"]
@@ -207,7 +228,8 @@ def plan_changes(meta, g, number):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--kavita", default="http://localhost:5000")
-    p.add_argument("--user", required=True, help="a Kavita ADMIN username (password is asked for)")
+    p.add_argument("--user", help="a Kavita ADMIN username (password is asked for)")
+    p.add_argument("--key", help="a Kavita ADMIN user's API key, instead of --user/password")
     p.add_argument("--library", default="Gutenberg")
     p.add_argument("--books", default="/mnt/backups/media/gutenberg", help="folder holding <N>/pg<N>.rdf")
     p.add_argument("--apply", action="store_true", help="write the changes (default: dry run)")
@@ -216,7 +238,12 @@ def main():
     args = p.parse_args()
 
     k = Kavita(args.kavita)
-    k.login(args.user, os.environ.get("KAVITA_PASSWORD") or getpass.getpass(f"Kavita password for {args.user}: "))
+    if args.key:
+        k.use_key(args.key.strip())
+    elif args.user:
+        k.login(args.user, os.environ.get("KAVITA_PASSWORD") or getpass.getpass(f"Kavita password for {args.user}: "))
+    else:
+        sys.exit("Give --user NAME (asks for the password) or --key YOUR_KAVITA_API_KEY.")
     lib = k.library_id(args.library)
     print(f"Library '{args.library}' (id {lib})")
     series = k.all_series(lib)
