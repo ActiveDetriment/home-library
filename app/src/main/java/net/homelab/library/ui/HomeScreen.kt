@@ -86,7 +86,7 @@ import net.homelab.library.data.SeriesQuery
 import net.homelab.library.data.Tag
 
 /** State for the Find tab: search text, library, sort, plus the result list. */
-class FindState(private val api: KavitaApi) {
+class FindState(private val api: KavitaApi, private val prefs: Prefs) {
     private val scope = MainScope()
     var query by mutableStateOf("")
         private set
@@ -144,17 +144,39 @@ class FindState(private val api: KavitaApi) {
         }
     }
 
-    fun ensureLoaded() {
-        if (paged.items.isEmpty() && paged.error == null && !paged.loading) {
-            paged.refresh(before = {
-                if (libraries.isEmpty()) {
-                    // Only ebook-type libraries (Book, Light Novel) get a filter chip.
-                    libraries = api.libraries().filter { it.type == 2 || it.type == 4 }
+    private var extrasJob: Job? = null
+
+    /**
+     * Loads the library buttons, collections and genres. Runs on its own, so a search or
+     * sort tapped while the first page is still loading can't cancel it (that used to leave
+     * the library buttons missing until the app was restarted). Retried each time Find opens.
+     */
+    private fun loadExtras() {
+        if (extrasJob?.isActive == true) return
+        if (libraries.isNotEmpty() && collections.isNotEmpty() && genres.isNotEmpty()) return
+        extrasJob = scope.launch {
+            if (libraries.isEmpty()) {
+                // Only ebook-type libraries (Book, Light Novel) get a button.
+                val libs = runCatching { api.libraries() }.getOrNull()?.filter { it.type == 2 || it.type == 4 }
+                if (!libs.isNullOrEmpty()) {
+                    libraries = libs
+                    // Restore the library picked last time, if it still exists.
+                    val saved = prefs.findLibrary
+                    val restored = libs.firstOrNull { it.id == saved }?.id
+                    if (restored != selectedLib) {
+                        selectedLib = restored
+                        paged.refresh()
+                    }
                 }
-                if (collections.isEmpty()) collections = runCatching { api.collections() }.getOrDefault(emptyList())
-                if (genres.isEmpty()) genres = runCatching { api.genres(libIds()) }.getOrDefault(emptyList())
-            })
+            }
+            if (collections.isEmpty()) collections = runCatching { api.collections() }.getOrDefault(emptyList())
+            if (genres.isEmpty()) genres = runCatching { api.genres(libIds()) }.getOrDefault(emptyList())
         }
+    }
+
+    fun ensureLoaded() {
+        loadExtras()
+        if (paged.items.isEmpty() && paged.error == null && !paged.loading) paged.refresh()
     }
 
     fun search(q: String) {
@@ -167,14 +189,21 @@ class FindState(private val api: KavitaApi) {
         }
     }
 
-    fun pickLibrary(id: Int?) { selectedLib = id; paged.refresh(); paged.scrollToTop() }
+    fun pickLibrary(id: Int?) {
+        selectedLib = id
+        prefs.findLibrary = id ?: -1
+        genres = emptyList()
+        loadExtras()
+        paged.refresh()
+        paged.scrollToTop()
+    }
     fun pickSort(s: SeriesQuery.Sort) { sort = s; paged.refresh(); paged.scrollToTop() }
 }
 
 /** Everything the home tabs need to remember while you visit other screens. */
-class HomeState(api: KavitaApi) {
+class HomeState(api: KavitaApi, prefs: Prefs) {
     var tab by mutableIntStateOf(-1)
-    val find = FindState(api)
+    val find = FindState(api, prefs)
     val favorites = PagedSeries { p, s -> api.favorites(p, s) }
     val history = PagedSeries { p, s -> api.series(p, s, SeriesQuery(onlyStarted = true, sort = SeriesQuery.Sort.LastRead)) }
 }
@@ -535,7 +564,8 @@ private fun FindBooks(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FindChip("All libraries", find.selectedLib == null) { find.pickLibrary(null) }
+                Text("Library:", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+                FindChip("All", find.selectedLib == null) { find.pickLibrary(null) }
                 find.libraries.forEach { l -> FindChip(l.name, find.selectedLib == l.id) { find.pickLibrary(l.id) } }
             }
         }

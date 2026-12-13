@@ -72,6 +72,8 @@ class Prefs private constructor(context: Context) {
     var storageRoot by str("storageRoot", "")
     var onlineCopies by int("onlineCopies", 5)
     var myBooksSort by str("myBooksSort", "recent")
+    /** Library chosen in Find (Kavita library id), or -1 for all libraries. */
+    var findLibrary by int("findLibrary", -1)
 
     fun signOut() {
         password = ""

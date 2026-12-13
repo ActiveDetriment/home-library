@@ -90,7 +90,7 @@ fun App() {
     val prefs = remember { Prefs.get(context) }
     val api = remember { KavitaApi(prefs) }
     val lib = remember { LocalLibrary.get(context) }
-    val home = remember { HomeState(api) }
+    val home = remember { HomeState(api, prefs) }
     val stack = remember { mutableStateListOf<Screen>(if (prefs.isSetUp) Screen.Home else Screen.Setup) }
 
     fun push(s: Screen) { stack.add(s) }
