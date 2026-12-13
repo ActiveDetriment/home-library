@@ -15,11 +15,12 @@ Step 0 - fetch the .rdf files (small; same mirror as the books), on the Docker V
          aleph.gutenberg.org::gutenberg-epub /mnt/backups/media/gutenberg
 
 Step 1 - dry run (changes nothing, shows examples):
-    python3 gutenberg-metadata.py --user hellish
+    python3 gutenberg-metadata.py
 Step 2 - try it on 20 books, check them in Kavita:
-    python3 gutenberg-metadata.py --user hellish --apply --limit 20
+    python3 gutenberg-metadata.py --apply --limit 20
 Step 3 - everything:
-    python3 gutenberg-metadata.py --user hellish --apply
+    python3 gutenberg-metadata.py --apply
+(Signs in to Kavita as Hellishfetus64 and asks for the password; --user NAME to change.)
 
 Safe to run again: books that already have what this would add are skipped.
 """
@@ -228,7 +229,7 @@ def plan_changes(meta, g, number):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--kavita", default="http://localhost:5000")
-    p.add_argument("--user", help="a Kavita ADMIN username (password is asked for)")
+    p.add_argument("--user", default="Hellishfetus64", help="a Kavita ADMIN username (password is asked for)")
     p.add_argument("--key", help="a Kavita ADMIN user's API key, instead of --user/password")
     p.add_argument("--library", default="Gutenberg")
     p.add_argument("--books", default="/mnt/backups/media/gutenberg", help="folder holding <N>/pg<N>.rdf")
