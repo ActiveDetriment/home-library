@@ -574,7 +574,6 @@ private fun FindBooks(
                 OutlinedButton(onClick = { picker = "collections" }, modifier = Modifier.height(44.dp)) { Text("Collections", fontSize = 17.sp) }
             }
         }
-        }
         if (find.query.isBlank() && find.total >= 0) {
             Text(
                 if (find.total == 1) "1 book" else "${find.total} books",
