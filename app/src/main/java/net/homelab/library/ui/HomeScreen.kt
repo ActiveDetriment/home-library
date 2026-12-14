@@ -20,6 +20,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -228,7 +235,15 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(titles[tab]) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(titles[tab], maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        if (tab == 1 && state.find.libraries.size > 1) {
+                            Spacer(Modifier.width(8.dp))
+                            LibraryDropdown(state.find)
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = Color.White) }
                 },
@@ -559,15 +574,6 @@ private fun FindBooks(
                 OutlinedButton(onClick = { picker = "collections" }, modifier = Modifier.height(44.dp)) { Text("Collections", fontSize = 17.sp) }
             }
         }
-        if (find.libraries.size > 1) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Library:", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
-                FindChip("All", find.selectedLib == null) { find.pickLibrary(null) }
-                find.libraries.forEach { l -> FindChip(l.name, find.selectedLib == l.id) { find.pickLibrary(l.id) } }
-            }
         }
         if (find.query.isBlank() && find.total >= 0) {
             Text(
@@ -622,6 +628,40 @@ private fun FindBooks(
             picker = null
             val title = find.collections.firstOrNull { it.id == id }?.title ?: "Collection"
             onOpenList(title, SeriesQuery(collectionId = id))
+        }
+    }
+}
+
+/** "My Ebooks ▾" button in the top bar; picks which Kavita library Find shows. */
+@Composable
+private fun LibraryDropdown(find: FindState) {
+    var open by remember { mutableStateOf(false) }
+    val current = find.libraries.firstOrNull { it.id == find.selectedLib }?.name ?: "All libraries"
+    Box {
+        Surface(
+            onClick = { open = true },
+            shape = RoundedCornerShape(20.dp),
+            color = Color.White.copy(alpha = 0.18f),
+            contentColor = Color.White,
+        ) {
+            Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(current, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = "Choose library")
+            }
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(
+                text = { Text("All libraries", fontSize = 19.sp) },
+                onClick = { open = false; find.pickLibrary(null) },
+                trailingIcon = { if (find.selectedLib == null) Icon(Icons.Filled.Check, null) },
+            )
+            find.libraries.forEach { l ->
+                DropdownMenuItem(
+                    text = { Text(l.name, fontSize = 19.sp) },
+                    onClick = { open = false; find.pickLibrary(l.id) },
+                    trailingIcon = { if (find.selectedLib == l.id) Icon(Icons.Filled.Check, null) },
+                )
+            }
         }
     }
 }
