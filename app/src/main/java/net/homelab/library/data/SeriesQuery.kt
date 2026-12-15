@@ -7,6 +7,8 @@ import org.json.JSONObject
 data class SeriesQuery(
     val text: String = "",
     val libraryIds: List<Int> = emptyList(),
+    /** Libraries to leave out (switched off in Settings). */
+    val excludeLibraryIds: List<Int> = emptyList(),
     val genreId: Int? = null,
     val writerId: Int? = null,
     val writerIds: List<Int> = emptyList(),
@@ -27,6 +29,7 @@ data class SeriesQuery(
         st.put(stmt(FIELD_FORMATS, CONTAINS, "${KFormat.EPUB},${KFormat.PDF}"))
         if (text.isNotBlank()) st.put(stmt(FIELD_NAME, MATCHES, text.trim()))
         if (libraryIds.isNotEmpty()) st.put(stmt(FIELD_LIBRARIES, EQUAL, libraryIds.joinToString(",")))
+        if (excludeLibraryIds.isNotEmpty()) st.put(stmt(FIELD_LIBRARIES, NOT_CONTAINS, excludeLibraryIds.joinToString(",")))
         genreId?.let { st.put(stmt(FIELD_GENRES, CONTAINS, it.toString())) }
         val writers = (listOfNotNull(writerId) + writerIds).distinct()
         if (writers.isNotEmpty()) st.put(stmt(FIELD_WRITERS, CONTAINS, writers.joinToString(",")))
@@ -56,6 +59,7 @@ data class SeriesQuery(
         const val GREATER_THAN = 1
         const val CONTAINS = 5
         const val MATCHES = 7
+        const val NOT_CONTAINS = 8
 
         private fun stmt(field: Int, comparison: Int, value: String) =
             JSONObject().put("field", field).put("comparison", comparison).put("value", value)

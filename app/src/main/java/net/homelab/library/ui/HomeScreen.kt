@@ -99,17 +99,15 @@ class FindState(private val api: KavitaApi, private val prefs: Prefs) {
         private set
     var sort by mutableStateOf(SeriesQuery.Sort.Title)
         private set
-    var libraries by mutableStateOf<List<Library>>(emptyList())
-        private set
-    var selectedLib by mutableStateOf<Int?>(null)
-        private set
     var collections by mutableStateOf<List<KCollection>>(emptyList())
         private set
     var genres by mutableStateOf<List<Tag>>(emptyList())
         private set
     private var searchJob: Job? = null
 
-    private fun libIds(): List<Int> = selectedLib?.let { listOf(it) } ?: libraries.map { it.id }
+    /** Every library is shown; ones switched off in Settings are left out by KavitaApi. */
+    private fun libIds(): List<Int> = emptyList()
+    private var lastHidden = prefs.hiddenLibrariesRaw
 
     /** Authors whose name matches the search text (shown as buttons above the results). */
     var matchingAuthors by mutableStateOf<List<Person>>(emptyList())
@@ -138,7 +136,7 @@ class FindState(private val api: KavitaApi, private val prefs: Prefs) {
             val byTitle = api.series(1, 500, SeriesQuery(text = q, libraryIds = ids, sort = sort))
             val byAuthor = if (authors.isEmpty()) emptyList()
             else api.series(1, 500, SeriesQuery(writerIds = authors.map { it.id }, libraryIds = ids, sort = sort))
-            val extra = hits.filter { ids.isEmpty() || it.libraryId in ids }
+            val extra = hits.filter { (ids.isEmpty() || it.libraryId in ids) && it.libraryId !in api.hiddenLibraries }
             (byTitle + byAuthor + extra).distinctBy { it.id }
         }
     }
@@ -160,22 +158,8 @@ class FindState(private val api: KavitaApi, private val prefs: Prefs) {
      */
     private fun loadExtras() {
         if (extrasJob?.isActive == true) return
-        if (libraries.isNotEmpty() && collections.isNotEmpty() && genres.isNotEmpty()) return
+        if (collections.isNotEmpty() && genres.isNotEmpty()) return
         extrasJob = scope.launch {
-            if (libraries.isEmpty()) {
-                // Only ebook-type libraries (Book, Light Novel) get a button.
-                val libs = runCatching { api.libraries() }.getOrNull()?.filter { it.type == 2 || it.type == 4 }
-                if (!libs.isNullOrEmpty()) {
-                    libraries = libs
-                    // Restore the library picked last time, if it still exists.
-                    val saved = prefs.findLibrary
-                    val restored = libs.firstOrNull { it.id == saved }?.id
-                    if (restored != selectedLib) {
-                        selectedLib = restored
-                        paged.refresh()
-                    }
-                }
-            }
             if (collections.isEmpty()) collections = runCatching { api.collections() }.getOrDefault(emptyList())
             if (genres.isEmpty()) genres = runCatching { api.genres(libIds()) }.getOrDefault(emptyList())
         }
@@ -183,7 +167,14 @@ class FindState(private val api: KavitaApi, private val prefs: Prefs) {
 
     fun ensureLoaded() {
         loadExtras()
-        if (paged.items.isEmpty() && paged.error == null && !paged.loading) paged.refresh()
+        if (lastHidden != prefs.hiddenLibrariesRaw) {
+            // A library was switched on/off in Settings: reload.
+            lastHidden = prefs.hiddenLibrariesRaw
+            paged.refresh()
+            paged.scrollToTop()
+        } else if (paged.items.isEmpty() && paged.error == null && !paged.loading) {
+            paged.refresh()
+        }
     }
 
     fun search(q: String) {
@@ -196,14 +187,6 @@ class FindState(private val api: KavitaApi, private val prefs: Prefs) {
         }
     }
 
-    fun pickLibrary(id: Int?) {
-        selectedLib = id
-        prefs.findLibrary = id ?: -1
-        genres = emptyList()
-        loadExtras()
-        paged.refresh()
-        paged.scrollToTop()
-    }
     fun pickSort(s: SeriesQuery.Sort) { sort = s; paged.refresh(); paged.scrollToTop() }
 }
 
@@ -235,15 +218,7 @@ fun HomeScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(titles[tab], maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        if (tab == 1 && state.find.libraries.size > 1) {
-                            Spacer(Modifier.width(8.dp))
-                            LibraryDropdown(state.find)
-                        }
-                    }
-                },
+                title = { Text(titles[tab], maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 actions = {
                     IconButton(onClick = onSettings) { Icon(Icons.Filled.Settings, "Settings", tint = Color.White) }
                 },
@@ -279,7 +254,7 @@ fun HomeScreen(
                 )
                 1 -> FindBooks(api, lib, state.find, onOpenSeries, onOpenList)
                 2 -> {
-                    LaunchedEffect(Unit) { state.favorites.refreshIfStale(10_000) }
+                    LaunchedEffect(prefs.hiddenLibrariesRaw) { state.favorites.refreshIfStale(10_000) }
                     SeriesGrid(
                         state.favorites, api, lib,
                         emptyText = "No favorites yet.\n\nOpen any book and tap \"Add to Favorites\".",
@@ -627,40 +602,6 @@ private fun FindBooks(
             picker = null
             val title = find.collections.firstOrNull { it.id == id }?.title ?: "Collection"
             onOpenList(title, SeriesQuery(collectionId = id))
-        }
-    }
-}
-
-/** "My Ebooks ▾" button in the top bar; picks which Kavita library Find shows. */
-@Composable
-private fun LibraryDropdown(find: FindState) {
-    var open by remember { mutableStateOf(false) }
-    val current = find.libraries.firstOrNull { it.id == find.selectedLib }?.name ?: "All libraries"
-    Box {
-        Surface(
-            onClick = { open = true },
-            shape = RoundedCornerShape(20.dp),
-            color = Color.White.copy(alpha = 0.18f),
-            contentColor = Color.White,
-        ) {
-            Row(Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(current, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 150.dp))
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = "Choose library")
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(
-                text = { Text("All libraries", fontSize = 19.sp) },
-                onClick = { open = false; find.pickLibrary(null) },
-                trailingIcon = { if (find.selectedLib == null) Icon(Icons.Filled.Check, null) },
-            )
-            find.libraries.forEach { l ->
-                DropdownMenuItem(
-                    text = { Text(l.name, fontSize = 19.sp) },
-                    onClick = { open = false; find.pickLibrary(l.id) },
-                    trailingIcon = { if (find.selectedLib == l.id) Icon(Icons.Filled.Check, null) },
-                )
-            }
         }
     }
 }

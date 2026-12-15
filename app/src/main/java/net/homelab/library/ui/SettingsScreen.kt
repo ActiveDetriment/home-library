@@ -40,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,6 +50,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import net.homelab.library.data.KavitaApi
+import net.homelab.library.data.Library
 import net.homelab.library.data.LocalLibrary
 import net.homelab.library.data.Prefs
 import net.homelab.library.data.StorageOption
@@ -64,7 +67,7 @@ private fun mb(bytes: Long): String = when {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSignedOut: () -> Unit, onShowTour: () -> Unit) {
+fun SettingsScreen(prefs: Prefs, api: KavitaApi, lib: LocalLibrary, onBack: () -> Unit, onSignedOut: () -> Unit, onShowTour: () -> Unit) {
     val context = LocalContext.current
     var confirmSignOut by remember { mutableStateOf(false) }
     var moveTo by remember { mutableStateOf<StorageOption?>(null) }
@@ -75,6 +78,10 @@ fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSigned
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
     }
     val options = remember(refresh) { lib.storageOptions() }
+    // null = still loading, empty = couldn't reach the library
+    val libraries by produceState<List<Library>?>(null) {
+        value = runCatching { api.libraries() }.getOrDefault(emptyList())
+    }
     val savedCount = books.count { it.saved }
     val savedBytes = remember(books, refresh) { lib.savedBytes() }
     val onlineBytes = remember(books, refresh) { lib.onlineBytes() }
@@ -106,6 +113,33 @@ fun SettingsScreen(prefs: Prefs, lib: LocalLibrary, onBack: () -> Unit, onSigned
                 "Atkinson Hyperlegible was designed by the Braille Institute so letters like I, l and 1 are easy to tell apart.",
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            HorizontalDivider()
+            // ------------------------------------------------ libraries
+            Section("Libraries")
+            Text(
+                "Every library is shown in Find, Favorites and History. Switch one off to hide its books in this app.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            val libs = libraries
+            when {
+                libs == null -> Text("Loading…", style = MaterialTheme.typography.bodyLarge)
+                libs.isEmpty() -> Text("Couldn't reach the library to list them. Try again later.", style = MaterialTheme.typography.bodyLarge)
+                else -> {
+                    val hidden = prefs.hiddenLibraries
+                    val shownCount = libs.count { it.id !in hidden }
+                    libs.forEach { l ->
+                        val shown = l.id !in hidden
+                        SwitchRow(
+                            title = l.name,
+                            description = if (shown) "Shown" else "Hidden",
+                            checked = shown,
+                            // Keep at least one library switched on.
+                            enabled = !(shown && shownCount <= 1),
+                        ) { on -> prefs.setLibraryHidden(l.id, !on) }
+                    }
+                }
+            }
 
             HorizontalDivider()
             // ------------------------------------------------ reading
@@ -291,9 +325,9 @@ private fun <T> Choices(label: String, options: List<Pair<T, String>>, selected:
 }
 
 @Composable
-private fun SwitchRow(title: String, description: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(title: String, description: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onChange(!checked) },
+        Modifier.fillMaxWidth().clickable(enabled = enabled) { onChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -301,7 +335,7 @@ private fun SwitchRow(title: String, description: String, checked: Boolean, onCh
             Text(description, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }
 

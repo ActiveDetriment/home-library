@@ -72,8 +72,14 @@ class Prefs private constructor(context: Context) {
     var storageRoot by str("storageRoot", "")
     var onlineCopies by int("onlineCopies", 5)
     var myBooksSort by str("myBooksSort", "recent")
-    /** Library chosen in Find (Kavita library id), or -1 for all libraries. */
-    var findLibrary by int("findLibrary", -1)
+    /** Kavita library ids the user has switched off in Settings (comma separated). */
+    var hiddenLibrariesRaw by str("hiddenLibraries", "")
+    val hiddenLibraries: List<Int> get() = hiddenLibrariesRaw.split(',').mapNotNull { it.trim().toIntOrNull() }
+    fun setLibraryHidden(id: Int, hidden: Boolean) {
+        val now = hiddenLibraries.toMutableSet()
+        if (hidden) now += id else now -= id
+        hiddenLibrariesRaw = now.sorted().joinToString(",")
+    }
 
     fun signOut() {
         password = ""

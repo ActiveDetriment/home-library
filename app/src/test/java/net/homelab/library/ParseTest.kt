@@ -174,3 +174,14 @@ class SearchParseTest {
         assertEquals(17, st.getJSONObject(1).getInt("field"))
     }
 }
+
+class HiddenLibraryTest {
+    @Test
+    fun excludedLibrariesUseNotContains() {
+        val f = net.homelab.library.data.SeriesQuery(excludeLibraryIds = listOf(5, 7)).toFilterJson()
+        val st = f.getJSONArray("statements")
+        val lib = (0 until st.length()).map { st.getJSONObject(it) }.first { it.getInt("field") == 19 }
+        assertEquals(8, lib.getInt("comparison"))
+        assertEquals("5,7", lib.getString("value"))
+    }
+}

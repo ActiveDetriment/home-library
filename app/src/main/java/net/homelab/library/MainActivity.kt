@@ -115,6 +115,7 @@ fun App() {
         )
         Screen.Settings -> SettingsScreen(
             prefs = prefs,
+            api = api,
             lib = lib,
             onBack = { pop() },
             onSignedOut = { reset(Screen.Setup) },

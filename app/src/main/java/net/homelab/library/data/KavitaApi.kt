@@ -139,7 +139,7 @@ class KavitaApi(private val prefs: Prefs) {
 
     /** Like [series], plus Kavita's total number of matching books (from its Pagination header; -1 if unknown). */
     suspend fun seriesWithTotal(page: Int, pageSize: Int, q: SeriesQuery): Pair<List<SeriesItem>, Int> = withContext(Dispatchers.IO) {
-        val body = q.toFilterJson().toString().toRequestBody(JSON)
+        val body = withHidden(q).toFilterJson().toString().toRequestBody(JSON)
         execute { Request.Builder().url("$base/api/Series/all-v2?PageNumber=$page&PageSize=$pageSize").post(body) }.use {
             if (!it.isSuccessful) throw ApiException("The library said: ${it.code}", it.code)
             val total = runCatching { JSONObject(it.header("Pagination") ?: "").optInt("totalItems", -1) }.getOrDefault(-1)
@@ -149,7 +149,7 @@ class KavitaApi(private val prefs: Prefs) {
 
     /** Kavita's "Want to Read" list, shown in the app as Favorites. */
     suspend fun favorites(page: Int, pageSize: Int): List<SeriesItem> = withContext(Dispatchers.IO) {
-        Parse.series(postText("/api/want-to-read/v2?PageNumber=$page&PageSize=$pageSize", SeriesQuery().toFilterJson().toString()))
+        Parse.series(postText("/api/want-to-read/v2?PageNumber=$page&PageSize=$pageSize", withHidden(SeriesQuery()).toFilterJson().toString()))
     }
 
     suspend fun isFavorite(seriesId: Int): Boolean = withContext(Dispatchers.IO) {
@@ -179,8 +179,14 @@ class KavitaApi(private val prefs: Prefs) {
 
     suspend fun related(seriesId: Int): List<SeriesItem> = withContext(Dispatchers.IO) {
         Parse.related(getText("/api/Series/all-related?seriesId=$seriesId"))
-            .filter { it.format == KFormat.EPUB || it.format == KFormat.PDF }
+            .filter { (it.format == KFormat.EPUB || it.format == KFormat.PDF) && it.libraryId !in prefs.hiddenLibraries }
     }
+
+    /** Leaves out the libraries switched off in Settings. */
+    private fun withHidden(q: SeriesQuery): SeriesQuery =
+        if (prefs.hiddenLibraries.isEmpty()) q else q.copy(excludeLibraryIds = (q.excludeLibraryIds + prefs.hiddenLibraries).distinct())
+
+    val hiddenLibraries: List<Int> get() = prefs.hiddenLibraries
 
     /** Kavita's own search: titles plus people (so "king" finds Stephen King). */
     suspend fun search(text: String): Pair<List<SeriesItem>, List<Person>> = withContext(Dispatchers.IO) {
